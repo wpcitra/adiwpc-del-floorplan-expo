@@ -144,28 +144,32 @@ router.get('/', (req, res) => {
       ${hasFilter ? `WHERE floorplan_id IN (${inPlaceholders}) AND (category = 'Free' OR price = 0) AND deleted_at IS NULL` : "WHERE (category = 'Free' OR price = 0) AND deleted_at IS NULL"}
     `).get(...boothParams).count;
 
-    // Financial revenue: Invoices table is the single source of truth across website
-    let paidInvoiceRevenue = 0;
-    let unpaidInvoiceAmount = 0;
-    if (hasFilter) {
-      paidInvoiceRevenue = db.prepare(`
-        SELECT SUM(CASE WHEN payment_status = 'PAID' THEN total_amount WHEN payment_status = 'PARTIAL' THEN paid_amount ELSE 0 END) as total FROM invoices 
-        WHERE (floorplan_id IN (${inPlaceholders}) OR event_id = ?) AND deleted_at IS NULL
-      `).get(...targetFloorplanIds, rawProjectId)?.total || 0;
-
-      unpaidInvoiceAmount = db.prepare(`
-        SELECT SUM(CASE WHEN payment_status IN ('UNPAID', 'PENDING') THEN total_amount WHEN payment_status = 'PARTIAL' THEN MAX(0, total_amount - paid_amount) ELSE 0 END) as total FROM invoices 
-        WHERE (floorplan_id IN (${inPlaceholders}) OR event_id = ?) AND deleted_at IS NULL
-      `).get(...targetFloorplanIds, rawProjectId)?.total || 0;
-    } else {
-      paidInvoiceRevenue = db.prepare("SELECT SUM(CASE WHEN payment_status = 'PAID' THEN total_amount WHEN payment_status = 'PARTIAL' THEN paid_amount ELSE 0 END) as total FROM invoices WHERE deleted_at IS NULL").get()?.total || 0;
-      unpaidInvoiceAmount = db.prepare("SELECT SUM(CASE WHEN payment_status IN ('UNPAID', 'PENDING') THEN total_amount WHEN payment_status = 'PARTIAL' THEN MAX(0, total_amount - paid_amount) ELSE 0 END) as total FROM invoices WHERE deleted_at IS NULL").get()?.total || 0;
-    }
-
-    const invoiceRows = hasFilter
+    // Financial revenue: the invoices table is the single source of truth. Booth sales and facility add-ons are
+    // two separate turnovers: a facility invoice (invoice_kind 'facility' / id inv_fac_*, §44) never counts as booth money
+    const allInvoiceRows = hasFilter
       ? db.prepare(`SELECT * FROM invoices WHERE (floorplan_id IN (${inPlaceholders}) OR event_id = ?) AND deleted_at IS NULL`).all(...targetFloorplanIds, rawProjectId)
       : db.prepare('SELECT * FROM invoices WHERE deleted_at IS NULL').all();
+    const isFacilityInvoice = (inv) => inv.invoice_kind === 'facility' || String(inv.id || '').startsWith('inv_fac_');
+    const invoiceRows = allInvoiceRows.filter(inv => !isFacilityInvoice(inv));
+    const facilityRows = allInvoiceRows.filter(isFacilityInvoice);
+    const statusOf = (inv) => String(inv.payment_status || 'UNPAID').toUpperCase();
+    const receivedOf = (inv) => statusOf(inv) === 'PAID' ? Number(inv.total_amount) || 0 : statusOf(inv) === 'PARTIAL' ? Number(inv.paid_amount) || 0 : 0;
+    const openOf = (inv) => ['UNPAID', 'PENDING'].includes(statusOf(inv)) ? Number(inv.total_amount) || 0
+      : statusOf(inv) === 'PARTIAL' ? Math.max(0, (Number(inv.total_amount) || 0) - (Number(inv.paid_amount) || 0)) : 0;
+    const sumOf = (rows, fn) => rows.reduce((acc, inv) => acc + fn(inv), 0);
+
+    const paidInvoiceRevenue = sumOf(invoiceRows, receivedOf);
+    const unpaidInvoiceAmount = sumOf(invoiceRows, openOf);
     const taxTotals = invoiceTaxTotals(invoiceRows);
+
+    const liveFacility = facilityRows.filter(inv => statusOf(inv) !== 'CANCELED');
+    const facility = {
+      billed: sumOf(liveFacility, inv => Number(inv.total_amount) || 0),
+      received: sumOf(liveFacility, receivedOf),
+      remaining: sumOf(liveFacility, openOf),
+      invoices: liveFacility.length,
+      paidInvoices: liveFacility.filter(inv => statusOf(inv) === 'PAID').length
+    };
 
     // Uang masuk dipecah (AGENTS.md §40): invoices paid in full vs down payments (a paid DP invoice is still a DP)
     const received = { fullAmount: 0, fullCount: 0, dpAmount: 0, dpCount: 0 };
@@ -293,7 +297,13 @@ router.get('/', (req, res) => {
         unbilledBooths,
         unbilledCount: unbilledBooths.length,
         unbilledValue: unbilledBooths.reduce((sum, b) => sum + b.value, 0),
-        availableValue
+        availableValue,
+        // Facility add-ons: their own turnover, never inside the booth figures above
+        facilityBilled: facility.billed,
+        facilityRevenue: facility.received,
+        facilityRemaining: facility.remaining,
+        facilityInvoices: facility.invoices,
+        facilityPaidInvoices: facility.paidInvoices
       }
     });
   } catch (error) {

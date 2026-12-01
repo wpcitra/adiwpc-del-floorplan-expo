@@ -10,7 +10,7 @@ import {
   FolderKanban, ArrowRight, LayoutGrid, Search,
   Tag, Percent, Store, Edit, CheckCircle, Clock3, CircleDot, ChevronDown,
   ChevronRight, Folder, FolderOpen, Globe, Calendar, MapPin, X, ArrowUpRight,
-  BarChart2, AlertTriangle
+  BarChart2, AlertTriangle, PackagePlus
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { getProjectDateInfo, currentYearWIB } from '../../components/admin/ProjectYearFolderSelector';
@@ -819,7 +819,7 @@ export default function SalesCharts() {
         {/* Card 1: Total Pendapatan Real (Linear Dark Card) */}
         <div className="bg-slate-950 text-white p-5 rounded-xl border border-slate-800 shadow-xs flex items-center justify-between relative overflow-hidden">
           <div>
-            <div className="text-xs font-medium uppercase tracking-wider text-slate-400 mb-1">Uang Masuk (Diterima){es.taxCollected > 0 ? ' · Sebelum PPN' : ''}</div>
+            <div className="text-xs font-medium uppercase tracking-wider text-slate-400 mb-1">Uang Masuk Booth (Diterima){es.taxCollected > 0 ? ' · Sebelum PPN' : ''}</div>
             {/* PPN is collected for the state, not revenue: the headline is the amount before PPN */}
             <h3 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white mb-1 font-sans">{fmtRupiah(es.taxCollected > 0 ? es.revenueExclTax : es.totalRevenue)}</h3>
             {es.paidInFullInvoices !== undefined ? (
@@ -844,7 +844,7 @@ export default function SalesCharts() {
         {/* Card 2: Sisa Tagihan */}
         <div className="bg-white p-5 rounded-xl border border-slate-200/80 shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex items-center justify-between">
           <div>
-            <div className="text-xs font-medium uppercase tracking-wider text-slate-500 mb-1">Total Sisa Tagihan (Pending)</div>
+            <div className="text-xs font-medium uppercase tracking-wider text-slate-500 mb-1">Sisa Tagihan Booth (Pending)</div>
             <h3 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 mb-1 font-sans">{fmtRupiah(es.remainingBill)}</h3>
             <p className="text-xs text-slate-500">Belum dibayar dari invoice yang sudah terbit</p>
             {es.unbilledCount > 0 && (
@@ -864,6 +864,33 @@ export default function SalesCharts() {
           <div className="w-10 h-10 bg-slate-100 text-slate-600 rounded-lg flex items-center justify-center shrink-0 border border-slate-200/60"><TrendingUp size={20} /></div>
         </div>
       </div>
+
+      {/* OMSET FASILITAS: add-on sales are their own turnover, never added to the booth money above */}
+      {es.facilityBilled !== undefined && (
+        <div className="bg-white p-5 rounded-xl border border-slate-200/80 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="flex items-center justify-between gap-3 mb-3">
+            <div>
+              <div className="text-xs font-medium uppercase tracking-wider text-cyan-700">Omset Fasilitas Tambahan</div>
+              <p className="text-xs text-slate-500 mt-0.5">Dihitung terpisah dari penjualan booth · {es.facilityInvoices} invoice fasilitas, {es.facilityPaidInvoices} lunas</p>
+            </div>
+            <div className="w-10 h-10 bg-cyan-50 text-cyan-700 rounded-lg flex items-center justify-center shrink-0 border border-cyan-100"><PackagePlus size={20} /></div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="rounded-lg bg-emerald-50/60 border border-emerald-100 px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wider">Uang Masuk</div>
+              <div className="text-lg font-semibold text-emerald-700 tabular-nums">{fmtRupiah(es.facilityRevenue)}</div>
+            </div>
+            <div className="rounded-lg bg-amber-50/60 border border-amber-100 px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold text-amber-700 uppercase tracking-wider">Sisa Tagihan</div>
+              <div className="text-lg font-semibold text-amber-700 tabular-nums">{fmtRupiah(es.facilityRemaining)}</div>
+            </div>
+            <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Total Ditagihkan</div>
+              <div className="text-lg font-semibold text-slate-900 tabular-nums">{fmtRupiah(es.facilityBilled)}</div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* PROJECT COMPARISON (single-project view only) */}
       {selection?.type === 'project' && (

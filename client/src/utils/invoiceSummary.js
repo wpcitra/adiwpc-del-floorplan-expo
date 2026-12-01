@@ -12,6 +12,9 @@ export const INVOICE_KIND_BADGE = {
 
 export const invoiceKind = (inv) => inv?.invoice_kind || 'full';
 
+// A facility add-on invoice (recognised by its kind / id, never by its number, AGENTS.md §44)
+export const isFacilityInvoice = (inv) => invoiceKind(inv) === 'facility' || String(inv?.id || '').startsWith('inv_fac_');
+
 const ownStatus = (inv) => String(inv?.payment_status || 'UNPAID').toUpperCase();
 
 const ownPaid = (inv) => {
@@ -40,14 +43,27 @@ export function matchesStatusTab(inv, tab) {
 export function summarizeInvoices(list = []) {
   const contracts = new Map();
   const others = [];
+  const facilityInvoices = [];
   list.forEach(inv => {
     if (inv.contract?.key) contracts.set(inv.contract.key, inv.contract);
+    else if (isFacilityInvoice(inv)) facilityInvoices.push(inv);
     else others.push(inv);
   });
 
   const activeContracts = [...contracts.values()].filter(c => c.status && c.status !== 'CANCELED');
   const activeOthers = others.filter(inv => ownStatus(inv) !== 'CANCELED');
   const sum = (arr, fn) => arr.reduce((acc, x) => acc + (Number(fn(x)) || 0), 0);
+
+  // Facility add-ons are their own turnover: never inside the booth figures below
+  const liveFacility = facilityInvoices.filter(inv => ownStatus(inv) !== 'CANCELED');
+  const facility = {
+    count: facilityInvoices.length,
+    total: sum(liveFacility, inv => inv.total_amount),
+    paid: sum(liveFacility, ownPaid),
+    remaining: sum(liveFacility, inv => Math.max(0, (Number(inv.total_amount) || 0) - ownPaid(inv))),
+    paidCount: liveFacility.filter(inv => billingStatus(inv) === 'PAID').length,
+    unpaidCount: liveFacility.filter(inv => billingStatus(inv) !== 'PAID').length
+  };
 
   const statuses = [
     ...activeContracts.map(c => c.status),
@@ -56,6 +72,8 @@ export function summarizeInvoices(list = []) {
 
   return {
     count: list.length,
+    boothCount: list.length - facilityInvoices.length,
+    facility,
     contractCount: activeContracts.length,
     paidCount: statuses.filter(st => st === 'PAID').length,
     dpCount: statuses.filter(st => st === 'PARTIAL').length,

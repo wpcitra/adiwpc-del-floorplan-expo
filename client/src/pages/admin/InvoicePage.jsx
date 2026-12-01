@@ -21,7 +21,8 @@ import {
   CheckSquare,
   Square,
   X,
-  Sparkles
+  Sparkles,
+  PackagePlus
 } from 'lucide-react';
 import { api } from '../../services/api';
 import InvoiceModal from '../../components/admin/InvoiceModal';
@@ -387,11 +388,11 @@ export default function InvoicePage() {
       />
 
       {/* Stats Summary Cards (Rekap Invoice & Tagihan) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1: Total Tagihan */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+        {/* Card 1: Total Tagihan (booth contracts only; facility add-ons have their own card) */}
         <div className="bg-white rounded-xl p-4.5 border border-slate-200/80 shadow-xs">
           <span className="text-[11px] font-semibold text-slate-500 block mb-1 uppercase tracking-wider">
-            Total Tagihan Kontrak
+            Total Tagihan Kontrak Booth
           </span>
           <div className="text-xl font-semibold font-mono text-slate-900">
             Rp {totalRevenue.toLocaleString('id-ID')}
@@ -402,7 +403,7 @@ export default function InvoicePage() {
             </span>
           )}
           <span className="text-[11px] text-slate-400 mt-1 block">
-            {projectInvoices.length} Dokumen Diterbitkan
+            {selectedSummary.boothCount} Dokumen Booth Diterbitkan
           </span>
         </div>
 
@@ -410,7 +411,7 @@ export default function InvoicePage() {
         <div className="bg-white rounded-xl p-4.5 border border-slate-200/80 shadow-xs">
           <span className="text-[11px] font-semibold text-emerald-700 block mb-1 uppercase tracking-wider flex items-center gap-1.5">
             <CheckCircle2 size={13} className="text-emerald-600" />
-            <span>Pembayaran Diterima / Uang Masuk</span>
+            <span>Uang Masuk Booth</span>
           </span>
           <div className="text-xl font-semibold font-mono text-emerald-600">
             Rp {paidRevenue.toLocaleString('id-ID')}
@@ -430,7 +431,7 @@ export default function InvoicePage() {
         <div className="bg-white rounded-xl p-4.5 border border-slate-200/80 shadow-xs">
           <span className="text-[11px] font-semibold text-amber-700 block mb-1 uppercase tracking-wider flex items-center gap-1.5">
             <Clock size={13} className="text-amber-600" />
-            <span>Sisa Tagihan (Belum Lunas)</span>
+            <span>Sisa Tagihan Booth</span>
           </span>
           <div className="text-xl font-semibold font-mono text-amber-600">
             Rp {unpaidRevenue.toLocaleString('id-ID')}
@@ -451,6 +452,23 @@ export default function InvoicePage() {
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">
             Potongan Khusus Negosiasi Admin
+          </span>
+        </div>
+
+        {/* Card 5: Omset Fasilitas, a separate turnover from the booth sales */}
+        <div className="bg-white rounded-xl p-4.5 border border-cyan-200/80 shadow-xs">
+          <span className="text-[11px] font-semibold text-cyan-700 block mb-1 uppercase tracking-wider flex items-center gap-1.5">
+            <PackagePlus size={13} className="text-cyan-600" />
+            <span>Omset Fasilitas</span>
+          </span>
+          <div className="text-xl font-semibold font-mono text-cyan-700">
+            Rp {selectedSummary.facility.total.toLocaleString('id-ID')}
+          </div>
+          <span className="text-[11px] text-slate-500 mt-1 block">
+            Masuk <b className="text-emerald-700">Rp {selectedSummary.facility.paid.toLocaleString('id-ID')}</b> • Sisa <b className="text-amber-700">Rp {selectedSummary.facility.remaining.toLocaleString('id-ID')}</b>
+          </span>
+          <span className="text-[11px] text-slate-400 mt-0.5 block">
+            {selectedSummary.facility.count} invoice fasilitas • terpisah dari booth
           </span>
         </div>
       </div>

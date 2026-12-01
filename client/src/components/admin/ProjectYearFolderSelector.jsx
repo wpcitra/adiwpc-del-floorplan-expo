@@ -291,10 +291,10 @@ export default function ProjectYearFolderSelector({
         list = list.filter(p => {
           const stats = getProjectStats(p.id);
           if (statusFilter === 'unpaid') {
-            return stats.unpaidCount > 0 || stats.dpCount > 0;
+            return stats.unpaidCount > 0 || stats.dpCount > 0 || stats.facility?.unpaidCount > 0;
           }
           if (statusFilter === 'paid') {
-            return stats.count > 0 && stats.unpaidCount === 0 && stats.dpCount === 0;
+            return stats.count > 0 && stats.unpaidCount === 0 && stats.dpCount === 0 && !(stats.facility?.unpaidCount > 0);
           }
           return true;
         });

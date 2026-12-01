@@ -95,3 +95,30 @@ test('migrasi: nomor booth berspasi di data lama dirapikan di booth, booking, in
     await s2.stop();
   }
 });
+
+test('omset fasilitas terpisah: invoice fasilitas tidak masuk uang masuk / sisa tagihan booth', async () => {
+  const before = await stats();
+  const sub = await s.api('POST', '/facilities/requests/submit', {
+    form_id: 'form_dash', project_id: FP, booth_code: 'A-01', company_name: 'Brand A-01', pic_name: 'PIC A-01', phone: '081234567890',
+    items: [{ id: 'listrik', name: 'Listrik 900W', category: 'Listrik', unit: 'Unit', price: 750000, qty: 2 }]
+  });
+  assert.equal(sub.status, 200, sub.text);
+  const id = sub.body.requestId || sub.body.request?.id
+    || (await s.api('GET', '/facilities/requests', undefined, { as: 'finance' })).body.requests[0].id;
+  assert.equal((await s.api('PUT', `/facilities/requests/${id}/status`, { status: 'APPROVED' }, { as: 'finance' })).status, 200);
+  const gen = await s.api('POST', `/facilities/requests/${id}/generate-invoice`, {}, { as: 'finance' });
+  assert.equal(gen.status, 200, gen.text);
+  const fac = (await s.api('GET', '/invoices', undefined, { as: 'superadmin' })).body.invoices.find(i => i.invoice_kind === 'facility');
+  assert.ok(fac, 'invoice fasilitas terbit');
+  assert.equal((await s.api('POST', `/invoices/${fac.id}/status`, { status: 'PARTIAL', paidAmount: 500000 }, { as: 'finance' })).status, 200);
+
+  const st = await stats();
+  assert.equal(st.totalRevenue, before.totalRevenue, 'uang masuk booth tidak berubah');
+  assert.equal(st.remainingBill, before.remainingBill, 'sisa tagihan booth tidak berubah');
+  assert.equal(st.downPaymentAmount, before.downPaymentAmount, 'DP fasilitas bukan DP booth');
+  assert.equal(st.facilityBilled, 1500000);
+  assert.equal(st.facilityRevenue, 500000);
+  assert.equal(st.facilityRemaining, 1000000);
+  assert.equal(st.facilityInvoices, 1);
+  assert.equal(st.facilityPaidInvoices, 0);
+});
