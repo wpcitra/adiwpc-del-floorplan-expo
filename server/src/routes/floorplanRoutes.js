@@ -10,6 +10,7 @@ import { computeFloorplanMergeGroups } from '../utils/boothMergeGroups.js';
 import { publicFloorplanPayload } from '../utils/publicData.js';
 import { externalizeImages } from '../utils/uploads.js';
 import { duplicateBoothCodes, duplicateBoothCodeMessage, cleanBoothCode } from '../../../shared/boothCodes.js';
+import { discountEditedInPage } from '../../../shared/boothDiscount.js';
 import { buildTemplateIndex, resolveTemplatePrice, initialPriceMode, priceModeOf, discountAmountOf } from '../../../shared/templatePrice.js';
 import { catalogFor, lockedBoothCodes } from '../utils/templatePricing.js';
 
@@ -92,6 +93,7 @@ function extractBoothsFromFabricJson(objects) {
         discountValue: o.boothData.discountValue !== undefined ? o.boothData.discountValue : (o.boothData.discount_value || 0),
         discountAmount: o.boothData.discountAmount !== undefined ? o.boothData.discountAmount : (o.boothData.discount_amount || 0),
         discountReason: o.boothData.discountReason || o.boothData.discount_reason || '',
+        discountBase: o.boothData.discountBase,
         facilities: o.boothData.facilities || [],
         coordinates: { x: Math.round(o.left || 0), y: Math.round(o.top || 0), width: Math.round(o.width || 60), height: Math.round(o.height || 60) }
       });
@@ -292,7 +294,7 @@ router.get('/list', (req, res) => {
 
 // GET /api/floorplan/active - Fetch current active/published floorplan with sibling halls
 // GET /api/floorplan/:id/booth-version : a small fingerprint of the booth fields the Studio syncs from the database
-// (status, tenant, exhibitor, "Tampilkan Terpisah"), for drafts too. The Studio polls THIS and fetches the whole
+// (status, tenant, exhibitor, "Tampilkan Terpisah", private discount), for drafts too. The Studio polls THIS and fetches the whole
 // floorplan only when it changes (AGENTS.md §39). Positions and prices are not part of it: the Studio's own edits
 // never trigger a download.
 router.get('/:id/booth-version', (req, res) => {
@@ -301,7 +303,7 @@ router.get('/:id/booth-version', (req, res) => {
     const fp = db.prepare('SELECT id FROM floorplans WHERE id = ? AND deleted_at IS NULL').get(req.params.id);
     if (!fp) return res.status(404).json({ success: false, error: 'Denah tidak ditemukan' });
     const hash = crypto.createHash('sha1');
-    db.prepare('SELECT code, status, owner_name, exhibitor_id, merge_separate FROM booths WHERE floorplan_id = ? AND deleted_at IS NULL ORDER BY code')
+    db.prepare('SELECT code, status, owner_name, exhibitor_id, merge_separate, discount_type, discount_value, discount_amount, discount_reason FROM booths WHERE floorplan_id = ? AND deleted_at IS NULL ORDER BY code')
       .all(fp.id).forEach(b => hash.update(JSON.stringify(b)));
     res.json({ success: true, id: fp.id, version: hash.digest('hex') });
   } catch (error) {
@@ -1603,9 +1605,25 @@ router.post('/save', (req, res) => {
       }
 
       // 2. Sync booths table (price / discount before this save: changed booths get their contract recomputed)
-      const pricingBefore = new Map(db.prepare('SELECT code, price, discount_amount, price_mode FROM booths WHERE floorplan_id = ? AND deleted_at IS NULL').all(floorplanId)
+      const pricingBefore = new Map(db.prepare('SELECT code, price, discount_type, discount_value, discount_amount, discount_reason, price_mode FROM booths WHERE floorplan_id = ? AND deleted_at IS NULL').all(floorplanId)
         .map(r => [String(r.code || '').trim().toLowerCase(), r]));
       const repriced = [];
+
+      // Private discount (AGENTS.md §48): a page opened before Sales / Finance gave a discount still holds the old one.
+      // Only a discount edited in that page is applied; otherwise the stored discount stays, also in the saved canvas.
+      const keepStoredDiscount = (b, code) => {
+        const stored = pricingBefore.get(String(code || '').trim().toLowerCase());
+        if (stored && !discountEditedInPage(b, stored)) {
+          b.discountType = stored.discount_type || 'nominal';
+          b.discountValue = Number(stored.discount_value) || 0;
+          b.discountAmount = Number(stored.discount_amount) || 0;
+          b.discountReason = stored.discount_reason || '';
+          ['discount_type', 'discount_value', 'discount_amount', 'discount_reason'].forEach(k => { delete b[k]; });
+        }
+        delete b.discountBase;
+      };
+      resolvedBooths.forEach(b => keepStoredDiscount(b, b.booth_number || b.code));
+      (fabricJson?.objects || []).forEach(o => { if (o?.isBooth && o.boothData) keepStoredDiscount(o.boothData, o.boothData.code || o.boothData.booth_number); });
 
       // Harga mengikuti template (AGENTS.md §32). The mode comes from the editor; an older page that sends none keeps
       // the stored mode (a changed price = Harga Khusus). A booth that follows the template and has no invoice always
@@ -1701,7 +1719,7 @@ router.post('/save', (req, res) => {
       }
 
       // Contracts of repriced booths: the unpaid Penuh / Pelunasan follows price - discount (+ PPN) of ALL its booths
-      [...new Set(repriced)].forEach(code => recalcContract(floorplanId, code, ''));
+      [...new Set(repriced)].forEach(code => recalcContract(floorplanId, code, '', { reprice: true }));
 
       // 3. Sync venue items
       db.prepare('DELETE FROM venue_items WHERE floorplan_id = ?').run(floorplanId);

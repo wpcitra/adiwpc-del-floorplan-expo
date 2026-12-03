@@ -737,3 +737,15 @@ Fabric.js v7 does not automatically preserve custom object properties (`isBooth`
 - The web app is installable (PWA without a service worker): `manifest.webmanifest` (`start_url` `/admin`, `display: standalone`, theme `#0f172a`), icons `icon-192.png` / `icon-512.png` (rounded tile with margin, for the macOS Dock / Windows taskbar), `icon-maskable-512.png` (Android), `apple-touch-icon.png` (iOS), `favicon.svg`; all the sidebar's EXPO map glyph. `index.html` links them.
 - "Pasang App" (admin sidebar, hidden when already running as the installed app): uses the browser's own prompt (`beforeinstallprompt`, captured from the start in `main.jsx` by `captureInstallPrompt()`), otherwise shows the manual steps for the platform (iPhone Safari, Android Chrome, Safari on Mac "Tambahkan ke Dock", desktop Chrome / Edge).
 - Installability check: Chrome's `Page.getInstallabilityErrors` must be empty.
+
+---
+
+## 48. Diskon, Invoice Dibayar Sebagian & Simpan Denah Lock (`contractBilling.js` `recalcContract`, `shared/boothDiscount.js`, `floorplanRoutes.js` save)
+- **Why.** INV/EXP-191664 (booth HC46) printed a subtotal of Rp 10.400.000: the discount was given after a partial payment, the invoice kept its old total (9,7 jt) and the document added the booth's discount (0,7 jt) to it. Separately, discounts disappeared without any discount action: a Studio page opened before the discount was given wrote its old value back on save.
+- **A price / discount change reaches a partly paid invoice.** `recalcContract(..., { reprice: true })` (from `saveBoothDiscount` and a Studio save that changes price / discount) also rewrites a PARTIAL Penuh / Pelunasan: subtotal, discount, total and remaining follow, `paid_amount` stays; remaining 0 = `PAID`. PAID and DP invoices are never rewritten. Without `reprice` (status change, delete, restore) a PARTIAL invoice and its contract snapshot stay as they are, so both always move together.
+- **Never below the money received**: `saveBoothDiscount` answers 409 `DISCOUNT_BELOW_PAID` and saves nothing; `recalcContract` keeps the contract.
+- **A document uses the invoice's own amounts only.** `invoiceRowMapper` borrows the booth's discount only for old rows without `tax_method`; pages use `inv.discount_amount` as it is.
+- **The Studio never erases a discount.** `boothData.discountBase` (`discountKeyOf` of the booth row, set by `hydrateBoothObject`, runtime only, removed by the server) is what the page received. On save, `discountEditedInPage` applies a discount only when it differs from its base; otherwise the stored discount stays (booth row and canvas). Without a base (older page) an empty discount never erases a stored one. `booth-version` (§39) contains the discount, so an open Studio loads a new one.
+- **Status on the document**: PARTIAL with money received = "DIBAYAR SEBAGIAN" (A4, PDF, WhatsApp with the paid amount and the remaining bill).
+- Existing invoices are not migrated. Saving the correct discount again ("Beri Diskon" / Manajemen Invoice) puts booth, contract and invoice back in line.
+- Tests: `server/test/diskon-sebagian.test.js`.

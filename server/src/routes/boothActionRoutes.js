@@ -173,6 +173,7 @@ router.post('/discount', (req, res) => {
 
     res.json({ success: true, message: `Diskon booth ${booth.code} tersimpan.`, discount, ...boothSummary(floorplanId, booth.code, booth.id, req.user.role) });
   } catch (error) {
+    if (error.code === 'DISCOUNT_BELOW_PAID') return res.status(409).json({ success: false, code: error.code, error: error.message });
     console.error('Booth action discount error:', error);
     res.status(500).json({ success: false, error: 'Gagal menyimpan diskon' });
   }

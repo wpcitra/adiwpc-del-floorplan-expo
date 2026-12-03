@@ -21,6 +21,7 @@ import ShapePalette from '../../components/admin/ShapePalette';
 import CategoryTierModal from '../../components/admin/CategoryTierModal';
 import CreateHallModal from '../../components/admin/CreateHallModal';
 import { exportFloorplanToPdf } from '../../utils/floorplanPdfExport';
+import { discountKeyOf } from '../../../../shared/boothDiscount.js';
 import { exportToPRDJson, DEFAULT_GRID_SCALE, updateBoothCategoriesRegistry, updateBoothAppearance, hydrateBoothObject, applyBoothCorners, clampCornerPct } from '../../utils/floorplanUtils';
 import { generatePresetFloorplanData } from '../../utils/presetLayouts';
 import { api } from '../../services/api';
@@ -867,7 +868,8 @@ export default function AdminDashboard() {
   latestEditorMetaRef.current = { title: currentFloorplanTitle, venue: currentFloorplanVenue, blueprint: blueprintData, showCaptions, autoMerge, boothCornerPct };
 
   const buildSaveSnapshot = (fabricJson, bpData, title, venue, captions = true, merge = true, corner = 0) =>
-    JSON.stringify([fabricJson, bpData || null, title, venue, captions, merge, corner]);
+    // discountBase is what the server has, not an edit: it never makes the floorplan "unsaved"
+    JSON.stringify([fabricJson, bpData || null, title, venue, captions, merge, corner], (k, v) => (k === 'discountBase' ? undefined : v));
 
   // Reads the latest title/venue/blueprint via a ref: it also runs from async callbacks created in older renders
   const takeEditorSnapshot = () => {
@@ -950,6 +952,13 @@ export default function AdminDashboard() {
           throw new Error(res?.error || 'Gagal menyimpan ke server');
         }
         lastSavedSnapshotRef.current = snapshotBeingSaved;
+        // Discounts edited here are stored now: what was sent is the new base (§48)
+        const sentEdits = new Map((payload?.booths || []).filter(b => b.discountBase && discountKeyOf(b) !== b.discountBase)
+          .map(b => [b.code || b.booth_number, discountKeyOf(b)]));
+        if (sentEdits.size) canvas.getObjects().forEach(o => {
+          const key = o.boothData && sentEdits.get(o.boothData.code || o.boothData.booth_number);
+          if (key) o.boothData.discountBase = key;
+        });
 
         if (res && res.floorplanId) {
           setCurrentFloorplanId(res.floorplanId);
@@ -1055,7 +1064,8 @@ export default function AdminDashboard() {
                 const matchOwner = match.owner_name !== undefined ? match.owner_name : (match.ownerName !== undefined ? match.ownerName : '');
                 // Only update if there is a difference to avoid unnecessary re-renders
                 if (obj.boothData.status !== match.status || obj.boothData.ownerName !== matchOwner ||
-                  (obj.boothData.exhibitorId || '') !== (match.exhibitor_id || '') || Boolean(obj.boothData.mergeSeparate) !== Boolean(match.merge_separate)) {
+                  (obj.boothData.exhibitorId || '') !== (match.exhibitor_id || '') || Boolean(obj.boothData.mergeSeparate) !== Boolean(match.merge_separate) ||
+                  (match.discount_amount !== undefined && obj.boothData.discountBase !== discountKeyOf(match))) {
                   hydrateBoothObject(obj, null, fpData.booths);
                   updateBoothAppearance(obj, obj.boothData);
                   obj.dirty = true;

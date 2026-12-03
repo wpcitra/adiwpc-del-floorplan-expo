@@ -1287,6 +1287,7 @@ function BoothInspector({
       } else {
         setSaveDiscountStatus('error');
         setTimeout(() => setSaveDiscountStatus(null), 3500);
+        setDiscountValidationError(res?.error || 'Gagal menyimpan diskon.');
       }
     } catch (err) {
       console.error("Error saving discount:", err);

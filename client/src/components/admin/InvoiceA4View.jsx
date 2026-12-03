@@ -179,6 +179,8 @@ export default function InvoiceA4View({
 
   const isPaid = inv.payment_status === 'PAID';
   const isCanceled = inv.payment_status === 'CANCELED';
+  const isPartlyPaid = !isPaid && !isCanceled && inv.payment_status === 'PARTIAL' && inv.paid_amount > 0;
+  const openStatusLabel = isPartlyPaid ? 'DIBAYAR SEBAGIAN' : 'MENUNGGU PEMBAYARAN';
 
   const rawItems = inv.items || [];
   // Booth price and PPN shown separately: lines before PPN (DPP basis) when the breakdown is shown (shared/invoiceTax.js)
@@ -284,8 +286,9 @@ export default function InvoiceA4View({
       `Kepada : *${inv.company_name}*${inv.client_name && inv.client_name !== '-' ? ` (PIC ${inv.client_name})` : ''}`,
       inv.booth_code ? `Booth : *#${inv.booth_code}*` : '',
       ...money,
+      ...(isPartlyPaid ? [`Sudah Dibayar: ${rp(inv.paid_amount)}`, `Sisa Tagihan: *${rp(Math.max(0, inv.total_amount - inv.paid_amount))}*`] : []),
       `Jatuh Tempo : ${formattedDate(inv.due_date)}`,
-      `Status : *${isPaid ? 'LUNAS' : isCanceled ? 'DIBATALKAN' : 'MENUNGGU PEMBAYARAN'}*`,
+      `Status : *${isPaid ? 'LUNAS' : isCanceled ? 'DIBATALKAN' : openStatusLabel}*`,
       !isPaid && !isCanceled && showBank ? `Transfer ke : ${bankDetails.bankName || cfg.bankName} ${bankDetails.accountNumber || cfg.accountNumber} a.n. ${bankDetails.accountName || cfg.accountName}` : '',
       '',
       'Dokumen invoice (PDF) kami lampirkan pada pesan ini.',
@@ -523,7 +526,7 @@ export default function InvoiceA4View({
                 <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${
                   isPaid ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : (isCanceled ? 'bg-red-50 text-red-700 border-red-300' : 'bg-amber-50 text-amber-700 border-amber-300')
                 }`}>
-                  {isPaid ? '● LUNAS (PAID)' : (isCanceled ? '● DIBATALKAN' : '● MENUNGGU PEMBAYARAN')}
+                  {isPaid ? '● LUNAS (PAID)' : (isCanceled ? '● DIBATALKAN' : `● ${openStatusLabel}`)}
                 </span>
               </div>
             </div>
@@ -613,7 +616,7 @@ export default function InvoiceA4View({
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-300' 
                         : (isCanceled ? 'bg-red-50 text-red-700 border-red-300' : 'bg-amber-50 text-amber-700 border-amber-300')
                     }`}>
-                      {isPaid ? '● LUNAS (PAID)' : (isCanceled ? '● DIBATALKAN' : '● MENUNGGU PEMBAYARAN')}
+                      {isPaid ? '● LUNAS (PAID)' : (isCanceled ? '● DIBATALKAN' : `● ${openStatusLabel}`)}
                     </span>
                   </div>
                 </div>

@@ -1,3 +1,4 @@
+import { discountKeyOf } from '../../../shared/boothDiscount.js';
 import * as fabric from 'fabric';
 import { applyDoorBehavior } from './doorSymbols';
 import { isLibraryElement, applyLibraryBehavior } from './elementLibrary';
@@ -1632,7 +1633,9 @@ export function hydrateBoothObject(obj, rawObj = null, dbBooths = []) {
       if (match.discount_type || match.discountType) obj.boothData.discountType = match.discount_type || match.discountType;
       if (match.discount_value !== undefined || match.discountValue !== undefined) obj.boothData.discountValue = match.discount_value !== undefined ? match.discount_value : match.discountValue;
       if (match.discount_amount !== undefined || match.discountAmount !== undefined) obj.boothData.discountAmount = match.discount_amount !== undefined ? match.discount_amount : match.discountAmount;
-      if (match.discount_reason || match.discountReason) obj.boothData.discountReason = match.discount_reason || match.discountReason;
+      if (match.discount_reason !== undefined || match.discountReason !== undefined) obj.boothData.discountReason = match.discount_reason ?? match.discountReason ?? '';
+      // The discount as the server has it: a save only applies a discount that was edited here (AGENTS.md §48)
+      if (match.discount_amount !== undefined) obj.boothData.discountBase = discountKeyOf(match);
       if (match.pic_name || match.picName) obj.boothData.picName = match.pic_name || match.picName;
       if (match.email) obj.boothData.email = match.email;
       if (match.phone) obj.boothData.phone = match.phone;
@@ -1689,6 +1692,7 @@ export function exportToPRDJson(canvas, eventInfo = {}, gridScale = DEFAULT_GRID
         discountValue: obj.boothData.discountValue !== undefined ? obj.boothData.discountValue : (obj.boothData.discount_value || 0),
         discountAmount: obj.boothData.discountAmount !== undefined ? obj.boothData.discountAmount : (obj.boothData.discount_amount || 0),
         discountReason: obj.boothData.discountReason || obj.boothData.discount_reason || '',
+        discountBase: obj.boothData.discountBase,
         status: obj.boothData.status,
         owner_name: obj.boothData.ownerName || '',
         exhibitorId: obj.boothData.exhibitorId || '',

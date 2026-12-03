@@ -351,14 +351,13 @@ function invoiceRowMapper() {
     let bankDetails = null;
     try { if (inv.bank_details_json) bankDetails = JSON.parse(inv.bank_details_json); } catch (e) {}
 
-    const effectiveDiscountAmount = (inv.discount_amount && Number(inv.discount_amount) > 0)
-      ? Number(inv.discount_amount)
-      : Number(inv.booth_discount_amount || 0);
+    // An invoice with its own PPN split shows only its own discount. Borrowing the booth's discount is for older rows:
+    // on a total that does not contain it, it printed price + discount as the subtotal (AGENTS.md §48)
+    const borrow = !inv.tax_method && !(Number(inv.discount_amount) > 0);
+    const effectiveDiscountAmount = Number(borrow ? inv.booth_discount_amount : inv.discount_amount) || 0;
     const effectiveDiscountType = inv.discount_type || inv.booth_discount_type || 'nominal';
-    const effectiveDiscountValue = (inv.discount_value !== null && inv.discount_value !== undefined && Number(inv.discount_value) > 0)
-      ? Number(inv.discount_value)
-      : Number(inv.booth_discount_value || 0);
-    const effectiveDiscountReason = inv.discount_reason || inv.booth_discount_reason || '';
+    const effectiveDiscountValue = Number(Number(inv.discount_value) > 0 || !borrow ? inv.discount_value : inv.booth_discount_value) || 0;
+    const effectiveDiscountReason = inv.discount_reason || (borrow ? inv.booth_discount_reason : '') || '';
 
     const kind = kindOf(inv);
     const isSplitInvoice = kind === 'dp' || kind === 'settlement';
@@ -1466,6 +1465,7 @@ router.post('/sync-booth-discount', (req, res) => {
       discount
     });
   } catch (error) {
+    if (error.code === 'DISCOUNT_BELOW_PAID') return res.status(409).json({ success: false, code: error.code, error: error.message });
     console.error("Sync booth discount error:", error);
     res.status(500).json({ success: false, error: error.message });
   }

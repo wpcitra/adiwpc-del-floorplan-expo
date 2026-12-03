@@ -1,6 +1,8 @@
 import db from '../db.js';
-import { recalcContract } from './contractBilling.js';
+import { contractTaxFor, getContract, recalcContract } from './contractBilling.js';
 import { syncPaymentStatusFromInvoices } from './syncPaymentStatus.js';
+
+const rupiah = (n) => `Rp ${Math.round(Number(n) || 0).toLocaleString('id-ID')}`;
 
 // Private booth discount: ONE logic for the Property Inspector ("Simpan Diskon") and the Sales booth pop up ("Beri Diskon")
 export function discountAmountFor(price, discountType, discountValue) {
@@ -12,8 +14,8 @@ export function discountAmountFor(price, discountType, discountValue) {
 }
 
 /**
- * Save the discount on the booth (this floorplan only), recompute the unpaid invoice of its contract (also a multi-booth
- * "A-01+A-04" invoice; DP and paid invoices are never rewritten) and mirror it into canvas_fabric_json.
+ * Save the discount on the booth (this floorplan only), recompute the open invoice of its contract (unpaid or partly
+ * paid, also a multi-booth "A-01+A-04" invoice; DP and paid invoices are never rewritten) and mirror it into canvas_fabric_json.
  * `price` (optional) also re-prices the booth; without it the stored booth price is kept.
  */
 export function saveBoothDiscount({ floorplanId, boothCode, boothId, price, numPrice, discountType = 'nominal', discountValue = 0, discountReason = '' }) {
@@ -28,7 +30,16 @@ export function saveBoothDiscount({ floorplanId, boothCode, boothId, price, numP
       WHERE floorplan_id = ? AND deleted_at IS NULL AND (LOWER(TRIM(code)) = LOWER(TRIM(?)) OR (? != '' AND id = ?))
     `).run(price !== undefined ? numPrice : null, discountType, numDiscVal, calcDiscountAmount, reason, floorplanId, boothCode || '', boothId || '', boothId || '');
 
-    recalcContract(floorplanId, boothCode, boothId);
+    // The bill may never drop below the money already received (nothing is saved then: the error rolls back)
+    const c = getContract(floorplanId, boothCode, boothId);
+    const net = c.paid > 0 && calcDiscountAmount > 0
+      ? contractTaxFor(floorplanId, c.latestInvoice.booth_code, { rate: c.taxRate, method: c.taxMethod })
+      : null;
+    if (net && net.total < c.paid - 1) {
+      throw Object.assign(new Error(`Diskon ditolak: tagihan menjadi ${rupiah(net.total)}, lebih kecil dari uang yang sudah diterima (${rupiah(c.paid)}).`), { status: 409, code: 'DISCOUNT_BELOW_PAID' });
+    }
+
+    recalcContract(floorplanId, boothCode, boothId, { reprice: true });
 
     const fp = floorplanId ? db.prepare('SELECT canvas_fabric_json FROM floorplans WHERE id = ?').get(floorplanId) : null;
     if (fp?.canvas_fabric_json) {

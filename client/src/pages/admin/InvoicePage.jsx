@@ -613,10 +613,8 @@ export default function InvoicePage() {
                   const isContractSplit = ['dp', 'settlement'].includes(invoiceKind(inv)) && inv.contract;
                   const effectiveDiscountAmount = isContractSplit
                     ? Number(inv.contract.discountAmount) || 0
-                    : (inv.discount_amount && Number(inv.discount_amount) > 0)
-                      ? Number(inv.discount_amount)
-                      : Number(inv.booth_discount_amount || 0);
-                  const effectiveDiscountReason = inv.discount_reason || inv.booth_discount_reason || '';
+                    : Number(inv.discount_amount) || 0; // the server decides (never borrow the booth's discount here, §48)
+                  const effectiveDiscountReason = inv.discount_reason || (isContractSplit ? inv.booth_discount_reason : '') || '';
                   const hasDiscount = effectiveDiscountAmount > 0;
                   const effectiveBoothStatus = inv.current_booth_status || (isPaid ? 'sold' : 'reserved');
                   const isRowUpdating = isUpdatingStatus === inv.id;

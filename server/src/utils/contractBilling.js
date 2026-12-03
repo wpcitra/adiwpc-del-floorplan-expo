@@ -218,7 +218,9 @@ export const contractStatusLabel = (status) => ({
 }[status] || 'Belum Ditagih');
 
 // Rewrites the settlement (or single "full") invoice when the contract value, its PPN or the DP changes.
-// Paid invoices are never touched. `options.contract` (a breakdown from contractTaxFor / computeContractTax) is
+// Paid invoices are never touched. A partly paid (PARTIAL) balance invoice follows only a price / discount change
+// (`options.reprice`, AGENTS.md §48): its total and remaining change, the money received stays; its contract snapshot
+// never moves without it. `options.contract` (a breakdown from contractTaxFor / computeContractTax) is
 // passed when a DP / Pelunasan is issued or the contract's PPN setting is changed; otherwise, while the contract
 // is not fully paid, it follows the booth's current price and private discount with the contract's PPN method.
 // Returns the updated contract summary.
@@ -231,10 +233,19 @@ export function recalcContract(floorplanId, boothCode, boothId, options = {}) {
   const latest = live[live.length - 1];
   const current = { ...contractTaxOf(latest, booth?.discount_amount), note: latest.tax_note || null };
   const hasUnpaid = live.some(inv => statusOf(inv) !== 'PAID');
+  // The open balance invoice: settlement if any, otherwise the single full invoice
+  const balance = live.find(inv => kindOf(inv) === 'settlement') || live.find(inv => kindOf(inv) === 'full');
+  const balancePartial = Boolean(balance) && statusOf(balance) === 'PARTIAL';
+  const received = live.reduce((acc, inv) => acc + invoicePaidAmount(inv), 0);
+  let repriced = false;
   let contract = options.contract || null;
-  if (!contract && hasUnpaid) {
+  if (!contract && hasUnpaid && (options.reprice || !balancePartial)) {
     const fromBooths = contractTaxFor(floorplanId, invoiceCodeTokens(latest.booth_code).length > 1 ? latest.booth_code : (booth?.code || latest.booth_code), current);
-    if (fromBooths) contract = { ...fromBooths, display: current.display, note: current.note };
+    // Never a contract smaller than the money already received
+    if (fromBooths && fromBooths.total >= received - EPSILON) {
+      contract = { ...fromBooths, display: current.display, note: current.note };
+      repriced = true;
+    }
   }
   if (!contract) contract = current;
   contract = { ...contract, display: contract.method === 'inclusive' && contract.display === 'hide' ? 'hide' : 'show' };
@@ -245,12 +256,12 @@ export function recalcContract(floorplanId, boothCode, boothId, options = {}) {
   const setSnapshot = db.prepare(`UPDATE invoices SET ${CONTRACT_SNAPSHOT_SQL}, updated_at = CURRENT_TIMESTAMP WHERE id = @id`);
   live.forEach(inv => setSnapshot.run({ ...contractSnapshotParams(contract), id: inv.id }));
 
-  // The open balance invoice: settlement if any, otherwise the single full invoice
-  const balance = live.find(inv => kindOf(inv) === 'settlement') || live.find(inv => kindOf(inv) === 'full');
-  if (balance && ['UNPAID', 'PENDING'].includes(statusOf(balance))) {
+  const part = dp ? taxRemainder(contract, dpPart) : { dpp: contract.dpp, ppn: contract.ppn, total: contract.total };
+  const amount = Math.max(0, part.total);
+  const keptPaid = balancePartial ? invoicePaidAmount(balance) : 0;
+  if (balance && (['UNPAID', 'PENDING'].includes(statusOf(balance)) || (balancePartial && repriced && amount >= keptPaid - EPSILON))) {
     const isSettlement = kindOf(balance) === 'settlement' || Boolean(dp);
-    const part = dp ? taxRemainder(contract, dpPart) : { dpp: contract.dpp, ppn: contract.ppn, total: contract.total };
-    const amount = Math.max(0, part.total);
+    const remaining = Math.max(0, amount - keptPaid);
     // Pelunasan after a DP: one line. Pelunasan without DP (= the whole contract): one line per booth, discount on its own
     const rows = !dp && isSettlement ? boothsForCode(floorplanId, balance.booth_code) : [];
     const items = isSettlement
@@ -270,13 +281,15 @@ export function recalcContract(floorplanId, boothCode, boothId, options = {}) {
       if (current.length && current.every(it => it.boothCode && contract.boothPrices[String(it.boothCode).toLowerCase()] !== undefined)) {
         fullItems = current.map(it => {
           const p = contract.boothPrices[String(it.boothCode).toLowerCase()];
-          return { ...it, qty: 1, unitPrice: p, amount: p };
+          // "Buat Invoice" wrote the discount of that day into the line; the discount has its own row
+          return { ...it, description: String(it.description || '').replace(/ - diskon Rp [\d.]+$/, ''), qty: 1, unitPrice: p, amount: p };
         });
       }
     }
     db.prepare(`
       UPDATE invoices
-      SET invoice_kind = @kind, related_invoice_id = @relatedId, total_amount = @amount, remaining_amount = @amount, paid_amount = 0,
+      SET invoice_kind = @kind, related_invoice_id = @relatedId, total_amount = @amount, remaining_amount = @remaining, paid_amount = @paid,
+          ${balancePartial && remaining <= EPSILON ? "payment_status = 'PAID'," : ''}
           ${items ? 'items_json = @items,' : ''}
           ${isSettlement ? "subtotal = @subtotal, discount_value = 0, discount_amount = @discount, discount_reason = '', discount_type = 'nominal'," : ''}
           ${fullDiscount !== null ? "discount_amount = @discount, discount_type = @discountType, discount_value = @discountValue, discount_reason = @reason," : ''}
@@ -289,6 +302,8 @@ export function recalcContract(floorplanId, boothCode, boothId, options = {}) {
       kind: isSettlement ? 'settlement' : 'full',
       relatedId: dp ? dp.id : null,
       amount,
+      remaining: remaining <= EPSILON ? 0 : remaining,
+      paid: keptPaid,
       ...(items ? { items: JSON.stringify(items) } : {}),
       ...(isSettlement ? { subtotal: rows.length ? rowsPrice : amount, discount: rows.length ? rowsDiscount : 0 } : {}),
       ...(fullDiscount !== null ? {
