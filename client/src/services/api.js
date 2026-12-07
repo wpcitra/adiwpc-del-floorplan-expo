@@ -605,6 +605,28 @@ export const api = {
     }
   },
 
+  // 17c. Gabungkan Invoice (AGENTS.md §49): merged booths billed with separate invoices
+  async fetchInvoiceMergeCandidates(floorplanIds = []) {
+    try {
+      const q = floorplanIds.length ? `?floorplanId=${encodeURIComponent(floorplanIds.join(','))}` : '';
+      const res = await apiFetch(`${API_BASE_URL}/invoices/merge-candidates${q}`);
+      return await res.json();
+    } catch (e) {
+      return { success: false, error: 'Koneksi server gagal' };
+    }
+  },
+
+  async mergeGroupInvoices(floorplanId, boothCodes) {
+    try {
+      const res = await apiFetch(`${API_BASE_URL}/invoices/merge-group`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ floorplanId, boothCodes })
+      });
+      return await res.json();
+    } catch (e) {
+      return { success: false, error: 'Koneksi server gagal. Invoice belum digabung.' };
+    }
+  },
+
   // 18. Fetch Invoice Layout Template Configuration
   async fetchInvoiceConfig() {
     try {
@@ -1135,10 +1157,10 @@ export const api = {
     }
   },
 
-  async generateFacilityInvoice(id) {
+  async generateFacilityInvoice(id, options = {}) {
     try {
       const res = await apiFetch(`${API_BASE_URL}/facilities/requests/${id}/generate-invoice`, {
-        method: 'POST'
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options)
       });
       return await res.json();
     } catch (e) {

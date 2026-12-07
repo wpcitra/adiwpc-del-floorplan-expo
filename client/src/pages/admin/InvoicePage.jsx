@@ -22,7 +22,8 @@ import {
   Square,
   X,
   Sparkles,
-  PackagePlus
+  PackagePlus,
+  Combine
 } from 'lucide-react';
 import { api } from '../../services/api';
 import InvoiceModal from '../../components/admin/InvoiceModal';
@@ -38,6 +39,7 @@ import InlineTenantEdit from '../../components/admin/InlineTenantEdit';
 import { InlineInvoiceNumberEdit, InlineDiscountEdit, InlineDpEdit } from '../../components/admin/InlineInvoiceCells';
 import InvoiceDeleteModal from '../../components/admin/InvoiceDeleteModal';
 import InvoiceTrashModal from '../../components/admin/InvoiceTrashModal';
+import InvoiceMergeModal from '../../components/admin/InvoiceMergeModal';
 import { canDeleteInvoice, canRestoreInvoice, invoiceBriefOf } from '../../utils/invoicePermissions';
 
 // Canceled invoices are neither billed revenue, money received, nor a receivable
@@ -65,6 +67,10 @@ export default function InvoicePage() {
   const { user } = useAuth();
   const [invoiceToDelete, setInvoiceToDelete] = useState(null);
   const [isTrashOpen, setIsTrashOpen] = useState(false);
+  // Gabungkan Invoice (AGENTS.md §49): merged booths still billed with separate invoices (Finance / Super Admin)
+  const canMergeInvoices = ['superadmin', 'finance'].includes(user?.role);
+  const [mergeGroups, setMergeGroups] = useState([]);
+  const [isMergeOpen, setIsMergeOpen] = useState(false);
 
   const showToast = (msg) => {
     setToastMessage(msg);
@@ -76,6 +82,10 @@ export default function InvoicePage() {
     try {
       const list = await api.fetchInvoices();
       setInvoices(list || []);
+      if (canMergeInvoices) {
+        const merge = await api.fetchInvoiceMergeCandidates();
+        setMergeGroups(merge?.success ? (merge.groups || []) : []);
+      }
     } catch (e) {
       console.error("Failed to load invoices:", e);
     } finally {
@@ -386,6 +396,26 @@ export default function InvoicePage() {
         }}
         showToast={showToast}
       />
+
+      {(() => {
+        const visible = mergeGroups.filter(g => isProjectActive(g.floorplanId));
+        if (!canMergeInvoices || !visible.length) return null;
+        return (
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-3">
+            <Combine size={18} className="text-indigo-600 shrink-0" />
+            <div className="flex-1 text-xs text-slate-700">
+              <b className="text-slate-900">{visible.length} booth gabungan</b> masih punya invoice terpisah
+              {' '}({visible.slice(0, 3).map(g => `${g.companyName || '-'} #${g.boothCode}`).join(', ')}{visible.length > 3 ? ', …' : ''}).
+              {' '}Satukan agar tenant menerima satu invoice.
+            </div>
+            <button type="button" onClick={() => setIsMergeOpen(true)}
+              className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer">
+              <Combine size={14} />
+              <span>Tinjau & Gabungkan</span>
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Stats Summary Cards (Rekap Invoice & Tagihan) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
@@ -819,6 +849,12 @@ export default function InvoicePage() {
 
                       {/* Payment Status & Finance Sync Control */}
                       <td className="px-3 py-3.5 text-center whitespace-nowrap">
+                        {inv.merged_into_id ? (
+                          <div className="inline-flex flex-col items-center gap-1" title="Pembayaran invoice ini dipindahkan ke invoice gabungan">
+                            <span className="px-2.5 py-1 rounded-lg text-[10px] font-bold border bg-slate-100 text-slate-600 border-slate-300">BATAL · DIGABUNG</span>
+                            <span className="text-[9px] text-slate-500 font-medium">ke {invoices.find(x => x.id === inv.merged_into_id)?.invoice_number || 'invoice gabungan'}</span>
+                          </div>
+                        ) : (
                         <div className="inline-flex flex-col items-center gap-1">
                           <select
                             value={(inv.payment_status || 'UNPAID').toUpperCase()}
@@ -847,6 +883,7 @@ export default function InvoicePage() {
                             {isPaid ? '✓ Booth Terjual' : isDp ? 'Uang Muka Diterima' : 'Menunggu Pelunasan'}
                           </span>
                         </div>
+                        )}
                       </td>
 
                       {/* Actions */}
@@ -950,6 +987,17 @@ export default function InvoicePage() {
         onDeleted={async () => {
           setInvoiceToDelete(null);
           await loadInvoices();
+        }}
+      />
+
+      <InvoiceMergeModal
+        isOpen={isMergeOpen}
+        groups={mergeGroups.filter(g => isProjectActive(g.floorplanId))}
+        onClose={() => setIsMergeOpen(false)}
+        showToast={showToast}
+        onMerged={(g) => {
+          setMergeGroups(list => list.filter(x => !(x.floorplanId === g.floorplanId && x.boothCode === g.boothCode)));
+          loadInvoices();
         }}
       />
 

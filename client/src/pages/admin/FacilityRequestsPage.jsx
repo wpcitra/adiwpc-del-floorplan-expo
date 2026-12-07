@@ -44,6 +44,7 @@ import GenerateTenantFacilityModal from '../../components/admin/GenerateTenantFa
 import FacilityCategoryManager from '../../components/admin/FacilityCategoryManager';
 import FacilityFormA4View from '../../components/admin/FacilityFormA4View';
 import FacilityInvoiceCancelModal from '../../components/admin/FacilityInvoiceCancelModal';
+import FacilityInvoiceIssueModal from '../../components/admin/FacilityInvoiceIssueModal';
 import FacilityRequestEditModal from '../../components/admin/FacilityRequestEditModal';
 import { downloadFacilityFormPdf } from '../../utils/invoicePdf';
 import { printInvoiceElement } from '../../utils/invoicePrintUtils';
@@ -234,20 +235,9 @@ export default function FacilityRequestsPage() {
   };
 
   // Generate Invoice Handler
-  const handleGenerateInvoice = async (reqId) => {
-    if (!confirm('Terbitkan invoice resmi A4 untuk pesanan fasilitas tambahan ini?')) return;
-    try {
-      const res = await api.generateFacilityInvoice(reqId);
-      if (res && res.success) {
-        showToast(`📄 ${res.message || 'Invoice resmi berhasil diterbitkan!'}`);
-        loadAllData();
-      } else {
-        showToast(`⚠️ ${res.message || 'Gagal menerbitkan invoice'}`);
-      }
-    } catch (e) {
-      showToast('⚠️ Gagal menerbitkan invoice');
-    }
-  };
+  // Generate Invoice: the dialog asks Dengan / Tanpa PPN (AGENTS.md §46)
+  const [issueRequest, setIssueRequest] = useState(null);
+  const handleGenerateInvoice = (reqId) => setIssueRequest(requests.find(r => r.id === reqId) || null);
 
   // Save Form Handler
   const handleSaveForm = async () => {
@@ -1261,6 +1251,13 @@ export default function FacilityRequestsPage() {
         }}
         initialTenant={selectedTenantForModal}
         showToast={showToast}
+      />
+
+      <FacilityInvoiceIssueModal
+        request={issueRequest}
+        onClose={() => setIssueRequest(null)}
+        showToast={showToast}
+        onIssued={() => { setIssueRequest(null); loadAllData(); }}
       />
 
       <FacilityInvoiceCancelModal

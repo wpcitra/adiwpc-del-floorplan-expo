@@ -252,3 +252,35 @@ test('hapus pengajuan fasilitas: tidak tampil lagi, bisa diurungkan; selama invo
   assert.match(logs, /Hapus pengajuan fasilitas/);
   assert.match(logs, /Pulihkan pengajuan fasilitas/);
 });
+
+test('invoice fasilitas bisa dikenakan PPN (Setting, default 11%): ditambahkan di atas harga item; bisa diubah lewat Edit Invoice', async () => {
+  const sub = await submit();
+  const id = sub.body.requestId || sub.body.request?.id;
+  const r = await s.api('POST', `/facilities/requests/${id}/generate-invoice`, { applyTax: true }, { as: 'sales' });
+  assert.equal(r.status, 200, r.text);
+  const inv = (await s.api('GET', `/invoices/${r.body.invoiceId}`, undefined, { as: 'finance' })).body.invoice;
+  assert.equal(inv.subtotal, 1500000);
+  assert.equal(inv.tax_rate, 11);
+  assert.equal(inv.tax_amount, 165000);
+  assert.equal(inv.total_amount, 1665000);
+  assert.equal(inv.remaining_amount, 1665000);
+  assert.equal(inv.tax_method, 'exclusive');
+
+  // Finance removes the PPN again (Edit Invoice), and puts it back
+  const off = await s.api('PUT', `/invoices/${inv.id}`, { applyTax: false }, { as: 'finance' });
+  assert.equal(off.status, 200, off.text);
+  let after = (await s.api('GET', `/invoices/${inv.id}`, undefined, { as: 'finance' })).body.invoice;
+  assert.equal(after.total_amount, 1500000);
+  assert.equal(after.tax_amount, 0);
+  assert.equal((await s.api('PUT', `/invoices/${inv.id}`, { applyTax: true }, { as: 'finance' })).status, 200);
+  after = (await s.api('GET', `/invoices/${inv.id}`, undefined, { as: 'finance' })).body.invoice;
+  assert.equal(after.total_amount, 1665000);
+  assert.equal(after.remaining_amount, 1665000);
+
+  // without a choice: no PPN (as before)
+  const sub2 = await submit();
+  const r2 = await s.api('POST', `/facilities/requests/${sub2.body.requestId || sub2.body.request?.id}/generate-invoice`, {}, { as: 'finance' });
+  const inv2 = (await s.api('GET', `/invoices/${r2.body.invoiceId}`, undefined, { as: 'finance' })).body.invoice;
+  assert.equal(inv2.total_amount, 1500000);
+  assert.equal(inv2.tax_amount, 0);
+});

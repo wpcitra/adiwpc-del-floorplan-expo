@@ -51,6 +51,8 @@ export default function InvoiceEditModal({ invoice, isOpen, onClose, onSaved }) 
   const [display, setDisplay] = useState({});
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  // Facility invoice (AGENTS.md §46): PPN added on top of the items, chosen per invoice while it is unpaid
+  const [facilityTax, setFacilityTax] = useState(false);
 
   useEffect(() => {
     if (!isOpen || !invoice) return;
@@ -62,6 +64,7 @@ export default function InvoiceEditModal({ invoice, isOpen, onClose, onSaved }) 
       issueDateFixed: isFixed(invoice.issue_date_fixed), dueDateFixed: isFixed(invoice.due_date_fixed)
     });
     setDisplay(invoice.display || {});
+    setFacilityTax(Number(invoice.tax_amount) > 0);
     setError(''); setAckTax(false); setSplitToDp(false); setContract(null);
     api.fetchInvoiceConfig().then(cfg => {
       if (!cfg) return;
@@ -133,7 +136,8 @@ export default function InvoiceEditModal({ invoice, isOpen, onClose, onSaved }) 
     const messages = [];
     try {
       // 1. Client data, dates, notes
-      const details = await api.saveInvoiceDetails(invoice.id, form);
+      const facilityTaxChanged = kind === 'facility' && isUnpaid(invoice) && facilityTax !== (Number(invoice.tax_amount) > 0);
+      const details = await api.saveInvoiceDetails(invoice.id, facilityTaxChanged ? { ...form, applyTax: facilityTax, taxRate: taxCfg.rate } : form);
       if (!details?.success) throw new Error(details?.error || 'Gagal menyimpan data invoice');
 
       // 2. Split an unpaid "Penuh" invoice into DP + Pelunasan (the server issues the DP; this invoice becomes the Pelunasan)
@@ -222,6 +226,30 @@ export default function InvoiceEditModal({ invoice, isOpen, onClose, onSaved }) 
               ))}
             </div>
           </section>
+
+          {/* Invoice fasilitas: PPN */}
+          {kind === 'facility' && (() => {
+            const sub = Math.max(0, (Number(invoice.subtotal) || 0) - (Number(invoice.discount_amount) || 0));
+            const ppn = facilityTax ? Math.round((sub * taxCfg.rate) / 100) : 0;
+            const editable = isUnpaid(invoice);
+            return (
+              <section className="space-y-2">
+                <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5"><Wallet size={14} className="text-blue-600" /> PPN Fasilitas</div>
+                <div className="flex flex-wrap gap-2">
+                  {[[false, 'Tanpa PPN'], [true, `Dengan PPN ${taxCfg.rate}%`]].map(([val, label]) => (
+                    <button key={label} type="button" disabled={!editable} onClick={() => setFacilityTax(val)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${facilityTax === val ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'} ${editable ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="text-[11px] text-slate-600 font-mono">
+                  {rupiah(sub)}{facilityTax ? ` + PPN ${rupiah(ppn)}` : ''} = <b className="text-slate-900">{rupiah(sub + ppn)}</b>
+                </div>
+                {!editable && <div className="text-[11px] text-slate-500">Invoice ini sudah dibayar (sebagian); PPN-nya tidak bisa diubah lagi.</div>}
+              </section>
+            );
+          })()}
 
           {/* Tagihan: DP & PPN */}
           {isContract && (

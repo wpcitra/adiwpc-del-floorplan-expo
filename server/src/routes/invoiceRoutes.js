@@ -11,6 +11,7 @@ import { writeAuditLog } from '../middleware/audit.js';
 import { clientIp } from '../middleware/auth.js';
 import { syncPaymentStatusFromInvoices } from '../utils/syncPaymentStatus.js';
 import { saveBoothDiscount } from '../utils/boothDiscount.js';
+import { mergeCandidates, mergeGroupInvoices } from '../utils/invoiceMerge.js';
 import { externalizeImages, CONFIG_INLINE_KEYS } from '../utils/uploads.js';
 import { renderInvoicePdf, printBaseUrl, PdfEngineError } from '../utils/pdfRenderer.js';
 import { cleanInvoiceNumber, invoiceFormatProblem, cleanNumberNext, DEFAULT_INVOICE_NUMBER_FORMAT } from '../../../shared/invoiceNumbering.js';
@@ -593,6 +594,51 @@ router.get('/trash', (req, res) => {
   } catch (error) {
     console.error('Invoice trash error:', error);
     res.status(500).json({ success: false, error: 'Gagal memuat Tempat Sampah Invoice' });
+  }
+});
+
+// Gabungkan Invoice (AGENTS.md §49): booths shown as one merged booth but billed with separate invoices
+const canMergeInvoices = (user) => ['superadmin', 'finance'].includes(user?.role);
+
+// GET /api/invoices/merge-candidates?floorplanId= (optional): merge groups that still have split invoices
+router.get('/merge-candidates', (req, res) => {
+  try {
+    if (!canMergeInvoices(req.user)) return res.status(403).json({ success: false, error: 'Hanya Keuangan dan Super Admin yang dapat menggabungkan invoice.' });
+    const ids = String(req.query.floorplanId || '').split(',').map(s => s.trim()).filter(Boolean);
+    res.json({ success: true, groups: mergeCandidates(ids) });
+  } catch (error) {
+    console.error('Invoice merge candidates error:', error);
+    res.status(500).json({ success: false, error: 'Gagal memuat daftar booth gabungan' });
+  }
+});
+
+// POST /api/invoices/merge-group { floorplanId, boothCodes }: one invoice for the whole merged booth
+router.post('/merge-group', (req, res) => {
+  try {
+    if (!canMergeInvoices(req.user)) return res.status(403).json({ success: false, error: 'Hanya Keuangan dan Super Admin yang dapat menggabungkan invoice.' });
+    const floorplanId = String(req.body?.floorplanId || '').trim();
+    const codes = (Array.isArray(req.body?.boothCodes) ? req.body.boothCodes : []).map(c => String(c || '').trim()).filter(Boolean);
+    if (!floorplanId || !codes.length) return res.status(400).json({ success: false, error: 'Project dan nomor booth wajib diisi.' });
+    const { plan, absorbed } = mergeGroupInvoices(floorplanId, codes, req.user?.name || 'Admin');
+    syncPaymentStatusFromInvoices();
+    req.skipAudit = true;
+    const r = plan.result;
+    writeAuditLog({
+      user: req.user, category: 'Invoice', action: 'Gabungkan invoice booth gabungan',
+      target: `${r.number} (${plan.companyName || '-'}, booth ${plan.boothCode})`,
+      summary: [`${absorbed.join(', ') || '-'} digabung ke ${r.number}`, plan.unbilled.length ? `booth ${plan.unbilled.map(u => u.code).join(', ')} ditambahkan` : '',
+        `total ${rupiahText(r.total)}`, `dibayar ${rupiahText(r.paid)}`, `sisa ${rupiahText(r.remaining)}`].filter(Boolean).join(' · '),
+      method: req.method, path: '/api/invoices/merge-group', statusCode: 200, ip: clientIp(req),
+      details: { floorplanId, boothCode: plan.boothCode, before: plan.invoices, unbilled: plan.unbilled, after: r }
+    });
+    res.json({
+      success: true, invoiceId: r.keeperId, invoiceNumber: r.number, absorbed,
+      message: `Invoice booth ${plan.boothCode} digabung menjadi ${r.number} (total ${rupiahText(r.total)}, sudah dibayar ${rupiahText(r.paid)}).`
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ success: false, code: error.code, error: error.message });
+    console.error('Invoice merge error:', error);
+    res.status(500).json({ success: false, error: 'Gagal menggabungkan invoice' });
   }
 });
 
@@ -1354,6 +1400,13 @@ router.post('/:id/status', (req, res) => {
       return res.status(409).json({
         success: false, code: 'CONFIRM_CANCEL_PAID_DP', requireConfirmation: true,
         error: `Invoice DP ${invoice.invoice_number} sudah dibayar. Membatalkannya akan mengembalikan kontrak ke belum dibayar dan menghitung ulang invoice pelunasan.`
+      });
+    }
+    if (invoice.merged_into_id && validStatus !== 'CANCELED') {
+      const into = db.prepare('SELECT invoice_number FROM invoices WHERE id = ?').get(invoice.merged_into_id);
+      return res.status(409).json({
+        success: false, code: 'INVOICE_MERGED',
+        error: `Invoice ${invoice.invoice_number} sudah digabung ke ${into?.invoice_number || 'invoice lain'}; pembayarannya tercatat di sana. Ubah status di invoice gabungan itu.`
       });
     }
     const fpId = invoice.floorplan_id;

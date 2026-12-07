@@ -109,6 +109,8 @@ const ACCESS_RULES = [
   // Tempat Sampah Invoice (list, restore): Super Admin only. Deleting: Finance + Super Admin (shared/invoicePermissions.js)
   { methods: ['GET'], path: /^\/invoices\/trash$/, access: [] },
   { methods: ['POST'], path: /^\/invoices\/[^/]+\/restore$/, access: [] },
+  // Gabungkan Invoice (§49): Finance + Super Admin
+  { methods: ['GET'], path: /^\/invoices\/merge-candidates$/, access: FINANCE },
   { methods: WRITE, path: /^\/invoices(\/.*)?$/, access: FINANCE },
 
   // Hapus Tenant & Urungkan: Super Admin only (shared/tenantPermissions.js)

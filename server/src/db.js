@@ -717,6 +717,9 @@ for (const col of [
   try { db.exec(col); } catch (e) {}
 }
 
+// Gabungkan Invoice (AGENTS.md §49): an invoice merged into another one is canceled and points to it
+try { db.exec('ALTER TABLE invoices ADD COLUMN merged_into_id TEXT'); } catch (e) {}
+
 // Hapus Invoice (AGENTS.md §31): who deleted an invoice, why, and who restored it. `deleted_by` also marks an
 // invoice deleted on its own, so restoring a project from its trash never brings such an invoice back.
 for (const col of [

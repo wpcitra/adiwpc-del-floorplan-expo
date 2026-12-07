@@ -7,6 +7,8 @@ import { invoiceDesign } from './invoiceRoutes.js';
 import { writeAuditLog } from '../middleware/audit.js';
 import { clientIp } from '../middleware/auth.js';
 import { canDeletePaidInvoice, cleanDeleteReason, sameInvoiceNumber, DELETE_REASON_MIN } from '../../../shared/invoicePermissions.js';
+import { taxOptionsFrom } from '../utils/taxSettings.js';
+import { computeContractTax } from '../../../shared/invoiceTax.js';
 
 const router = express.Router();
 
@@ -529,6 +531,11 @@ router.post('/requests/:id/generate-invoice', (req, res) => {
       total: (Number(item.price) || 0) * (Number(item.qty) || 1)
     }));
 
+    // PPN (Setting > Aturan Booking, PPN & Pajak): staff choose "Dengan PPN" / "Tanpa PPN" per invoice (applyTax),
+    // the PPN is added on top of the items (AGENTS.md §46)
+    const taxOpts = taxOptionsFrom(req.body?.applyTax !== undefined ? { applyTax: Boolean(req.body.applyTax), taxRate: req.body.taxRate } : {}, { isStaff: true });
+    const tax = computeContractTax({ subtotal: request.total_amount, discount: 0, rate: taxOpts.rate, method: taxOpts.method === 'none' ? 'none' : 'exclusive' });
+
     const invoiceId = `inv_fac_${Date.now()}`;
     const invoiceNumber = nextInvoiceNumber('facility');
     const issueDate = new Date().toISOString().split('T')[0];
@@ -538,8 +545,9 @@ router.post('/requests/:id/generate-invoice', (req, res) => {
       INSERT INTO invoices (
         id, invoice_number, floorplan_id, booth_code, event_title, client_name, company_name, client_email, client_phone,
         issue_date, due_date, items_json, subtotal, discount_type, discount_value, discount_amount,
-        tax_rate, tax_amount, total_amount, payment_status, payment_method, notes, invoice_kind
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nominal', 0, 0, 0, 0, ?, 'UNPAID', 'Bank Transfer', ?, 'facility')
+        tax_rate, tax_amount, total_amount, remaining_amount, payment_status, payment_method, notes, invoice_kind,
+        dpp_amount, tax_method, tax_display, tax_note
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nominal', 0, 0, ?, ?, ?, ?, 'UNPAID', 'Bank Transfer', ?, 'facility', ?, ?, 'show', ?)
     `);
 
     insertInvoice.run(
@@ -555,9 +563,15 @@ router.post('/requests/:id/generate-invoice', (req, res) => {
       issueDate,
       dueDate,
       JSON.stringify(invoiceItems),
-      request.total_amount,
-      request.total_amount,
-      `Tagihan Fasilitas Tambahan Booth ${request.booth_code}.\nCatatan: ${request.notes || '-'}`
+      tax.subtotal,
+      tax.rate,
+      tax.ppn,
+      tax.total,
+      tax.total,
+      `Tagihan Fasilitas Tambahan Booth ${request.booth_code}.\nCatatan: ${request.notes || '-'}`,
+      tax.dpp,
+      tax.method,
+      taxOpts.note
     );
 
     // Update request status to INVOICED
@@ -568,7 +582,7 @@ router.post('/requests/:id/generate-invoice', (req, res) => {
 
     res.json({
       success: true,
-      message: `Invoice resmi ${invoiceNumber} berhasil dibuat untuk booth ${request.booth_code}!`,
+      message: `Invoice resmi ${invoiceNumber} berhasil dibuat untuk booth ${request.booth_code}${tax.ppn > 0 ? ` (termasuk PPN ${tax.rate}%: total Rp ${tax.total.toLocaleString('id-ID')})` : ''}!`,
       invoice: createdInvoice,
       invoiceId
     });
