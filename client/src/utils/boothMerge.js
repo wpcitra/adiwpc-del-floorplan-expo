@@ -52,6 +52,7 @@ export function canvasMergeGroups(canvas, { enabled = true, gridScale = 20 } = {
       exhibitorId: o.boothData.exhibitorId || '',
       status: String(o.boothData.status || '').toLowerCase(),
       separate: Boolean(o.boothData.mergeSeparate),
+      lock: String(o.boothData.mergeLock || ''),
       poly: coordsOf(o)
     };
   });
@@ -63,7 +64,7 @@ export function canvasMergeGroups(canvas, { enabled = true, gridScale = 20 } = {
     const members = g.keys.map(k => byKey.get(k)).filter(Boolean);
     return {
       ...g,
-      active: enabled && !g.separate,
+      active: Boolean(g.locked) || (enabled && !g.separate),
       members,
       label: mergeCodeLabel(g.codes),
       totalAreaM2: members.reduce((acc, m) => acc + areaM2Of(m.boothData), 0)

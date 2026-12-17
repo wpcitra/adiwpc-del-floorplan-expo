@@ -25,6 +25,7 @@ import {
 } from '../../utils/boothSnap';
 import CanvasRuler from './CanvasRuler';
 import BoothSearch from './BoothSearch';
+import { selectionClusters } from '../../utils/boothMerge';
 import { COPY_PROPS, prepareCopy, nextBoothCode, boothCodeTokens, boothCodeTaken } from '../../utils/copyRules';
 import { initialPriceMode, templateFollowProps, studioCatalog } from '../../utils/templatePrice';
 
@@ -124,6 +125,16 @@ const CanvasEditor = forwardRef(function CanvasEditor({
   const historyIndexRef = useRef(-1);
   const isStateRestoringRef = useRef(false);
   const handleSelectionRef = useRef(null);
+  // "Kunci jadi 1 unit": the booth pressed when a locked unit was selected as a whole
+  const lockFocusRef = useRef(null);
+  const lockUnitFocus = (canvas) => {
+    const active = canvas?.getActiveObject();
+    const focus = lockFocusRef.current;
+    const lock = focus?.boothData?.mergeLock;
+    if (!active || !lock || (active.type || '').toLowerCase() !== 'activeselection') return null;
+    const objs = active.getObjects();
+    return objs.includes(focus) && objs.every(o => o.isBooth && o.boothData?.mergeLock === lock) ? focus : null;
+  };
   const handleDropRef = useRef(null);
 
   // Latest props refs for event listener closures
@@ -663,8 +674,15 @@ const CanvasEditor = forwardRef(function CanvasEditor({
     updateActiveProperty: (newProps) => {
       const canvas = fabricRef.current;
       if (!canvas) return;
-      const active = canvas.getActiveObject();
+      let active = canvas.getActiveObject();
       if (!active) return;
+      // a locked unit selected as a whole: the edit is for the booth shown in the Property Inspector
+      const focus = lockUnitFocus(canvas);
+      if (focus) {
+        canvas.discardActiveObject();
+        canvas.setActiveObject(focus);
+        active = focus;
+      }
 
       // Caption text / visibility: stored on the element data only (the overlay redraws it), no rebuild
       if (active.isVenueItem && active.venueData && ('caption' in newProps || 'showCaption' in newProps)) {
@@ -1057,6 +1075,49 @@ const CanvasEditor = forwardRef(function CanvasEditor({
       };
     },
 
+    // "Kunci jadi 1 unit": booths that share sides become ONE unit (boothData.mergeLock): always drawn merged, selected
+    // and moved together, counted as one booth, booked and released together. Booth rows, prices and invoices stay.
+    // `booths` defaults to the current selection (or the auto-merge group of the selected booth).
+    lockBoothsAsUnit: (booths) => {
+      const canvas = fabricRef.current;
+      if (!canvas) return { success: false, error: 'Canvas belum diinisialisasi' };
+      let list = (booths || canvas.getActiveObjects()).filter(o => o?.isBooth && o.boothData);
+      // booths already locked bring their whole unit
+      const locks = new Set(list.map(o => o.boothData.mergeLock).filter(Boolean));
+      if (locks.size) list = [...new Set([...list, ...canvas.getObjects().filter(o => o.isBooth && locks.has(o.boothData?.mergeLock))])];
+      if (list.length < 2) return { success: false, error: 'Pilih minimal 2 booth yang bersebelahan untuk dikunci jadi 1 unit.' };
+      if (selectionClusters(canvas, list, { gridScale: gridScaleRef.current || DEFAULT_GRID_SCALE }).length !== 1) {
+        return { success: false, error: 'Booth yang dikunci harus saling menempel (berbagi sisi), boleh berbentuk L.' };
+      }
+      const statuses = new Set(list.map(o => String(o.boothData.status || 'available').toLowerCase()));
+      if (statuses.size > 1) {
+        return { success: false, error: 'Status booth berbeda. Samakan dulu (mis. booking-kan booth yang masih Available untuk tenant yang sama).' };
+      }
+      const tenants = new Set(list.map(o => o.boothData.exhibitorId || String(o.boothData.ownerName || '').trim().toLowerCase()).filter(Boolean));
+      if (tenants.size > 1) return { success: false, error: 'Booth yang dikunci harus milik tenant yang sama.' };
+      const lock = `LK-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      list.forEach(o => { o.boothData.mergeLock = lock; o.boothData.mergeSeparate = false; o.dirty = true; });
+      canvas.discardActiveObject();
+      canvas.requestRenderAll();
+      notifyObjectsUpdate();
+      pushHistory();
+      const codes = list.map(o => o.boothData.code).filter(Boolean).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      return { success: true, lock, codes };
+    },
+
+    // "Lepas Kunci": the booths of a locked unit become separate booths again (auto-merge may still draw them merged)
+    unlockBoothUnit: (lock) => {
+      const canvas = fabricRef.current;
+      if (!canvas || !lock) return { success: false, error: 'Unit tidak ditemukan' };
+      const list = canvas.getObjects().filter(o => o.isBooth && o.boothData?.mergeLock === lock);
+      list.forEach(o => { delete o.boothData.mergeLock; o.dirty = true; });
+      canvas.discardActiveObject();
+      canvas.requestRenderAll();
+      notifyObjectsUpdate();
+      pushHistory();
+      return { success: true, codes: list.map(o => o.boothData.code) };
+    },
+
     // Undo / Redo
     undo: () => {
       if (historyIndexRef.current > 0) {
@@ -1396,6 +1457,31 @@ const CanvasEditor = forwardRef(function CanvasEditor({
           opt.target._renderControls = function() {};
         }
       }
+    });
+
+    // "Kunci jadi 1 unit": pressing on a locked booth selects the whole unit, so it is moved as one booth. The pressed
+    // booth stays the one shown in the Property Inspector (lockFocusRef). Alt / Option, Shift and Ctrl / Cmd keep the
+    // normal behaviour (one booth, multi-select, copy-by-drag).
+    canvas.on('mouse:down:before', (opt) => {
+      const e = opt.e;
+      if (isPreviewModeRef.current || !e || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return;
+      const hit = canvas.findTarget(e);
+      const booth = [hit?.currentTarget, hit?.target].find(o => o?.isBooth && o.boothData?.mergeLock);
+      if (!booth || booth.selectable === false) return;
+      const unit = canvas.getObjects().filter(o => o.isBooth && o.boothData?.mergeLock === booth.boothData.mergeLock && o.visible !== false && o.selectable !== false);
+      if (unit.length < 2) return;
+      lockFocusRef.current = booth;
+      const actives = canvas.getActiveObjects();
+      if (actives.length === unit.length && unit.every(o => actives.includes(o))) {
+        handleSelectionRef.current?.(); // same unit: only the booth shown in the inspector changes
+        return;
+      }
+      const sel = new fabric.ActiveSelection(unit, { canvas });
+      // a unit is moved only: resizing / rotating stays per booth (Alt / Option + click)
+      sel.set({ hasControls: false, lockScalingX: true, lockScalingY: true, lockRotation: true });
+      canvas.setActiveObject(sel, e);
+      canvas._targetInfo = undefined;
+      canvas._targetInfo = canvas.findTarget(e);
     });
 
     canvas.on('mouse:down', (opt) => {
@@ -1957,7 +2043,10 @@ const CanvasEditor = forwardRef(function CanvasEditor({
     const handleSelection = () => {
       const active = canvas.getActiveObject();
       const actives = canvas.getActiveObjects();
-      onSelectionChange?.(active, actives);
+      // a locked unit selected as a whole shows the pressed booth in the Property Inspector
+      const focus = lockUnitFocus(canvas);
+      if (focus) onSelectionChange?.(focus, [focus]);
+      else onSelectionChange?.(active, actives);
 
       if (active && showDimensionsRef.current) {
         const vpt = canvas.viewportTransform;

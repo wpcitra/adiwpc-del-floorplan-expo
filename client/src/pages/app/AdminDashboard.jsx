@@ -283,11 +283,15 @@ export default function AdminDashboard() {
       if (res && res.success) {
         const canvas = editorRef.current?.getCanvas();
         if (canvas) {
-          const targetObj = canvas.getObjects().find(o => 
+          // a booth locked into one unit is released as a whole: the server answers every code of the unit
+          const unitCodes = new Set((res.unitCodes || []).map(c => String(c).trim().toLowerCase()));
+          const targetObjs = canvas.getObjects().filter(o => 
             (o.isBooth || o.boothData) && 
-            ((targetId && o.boothData?.id === targetId) || (targetCode && (o.boothData?.code === targetCode || o.boothData?.booth_number === targetCode)))
+            ((targetId && o.boothData?.id === targetId) || (targetCode && (o.boothData?.code === targetCode || o.boothData?.booth_number === targetCode))
+              || unitCodes.has(String(o.boothData?.code || '').trim().toLowerCase()))
           );
-          if (targetObj && targetObj.boothData) {
+          targetObjs.forEach(targetObj => {
+            if (!targetObj.boothData) return;
             updateBoothAppearance(targetObj, {
               status: 'available',
               ownerName: '',
@@ -298,8 +302,8 @@ export default function AdminDashboard() {
               registeredBy: null
             });
             targetObj.dirty = true;
-            canvas.requestRenderAll();
-          }
+          });
+          canvas.requestRenderAll();
         }
 
         editorRef.current?.updateActiveProperty({
@@ -314,7 +318,7 @@ export default function AdminDashboard() {
         editorRef.current?.saveState?.();
         setPropertyTick((t) => t + 1);
         handleSaveDraft(currentFloorplanStatus === 'published', { silent: true });
-        showToast(`Tenant dilepas dari Booth ${targetCode}. Status kembali ke Available.`);
+        showToast(`Tenant dilepas dari Booth ${(res.unitCodes || []).length > 1 ? res.unitCodes.join('+') : targetCode}. Status kembali ke Available.`);
       } else {
         alert(res?.error || 'Gagal melepas tenant dari booth');
       }
@@ -468,6 +472,22 @@ export default function AdminDashboard() {
     group.members.forEach(m => { m.boothData.mergeSeparate = separate; });
     setPropertyTick(t => t + 1);
     showToast(separate ? `Booth ${group.codes.join(', ')} ditampilkan terpisah` : `🔗 Booth ${group.codes.join('+')} kembali tampil tergabung`);
+  };
+
+  // "Kunci jadi 1 Unit" / "Lepas Kunci": saved with the canvas (boothData.mergeLock), like any Studio edit
+  const handleLockBooths = (members) => {
+    const res = editorRef.current?.lockBoothsAsUnit(members);
+    if (!res?.success) { showToast(`⚠️ ${res?.error || 'Booth tidak bisa dikunci'}`); return; }
+    setPropertyTick(t => t + 1);
+    handleSaveDraft(currentFloorplanStatus === 'published', { silent: true });
+    showToast(`🔒 Booth ${res.codes.join('+')} dikunci jadi 1 unit`);
+  };
+  const handleUnlockBoothUnit = (group) => {
+    const res = editorRef.current?.unlockBoothUnit(group?.locked);
+    if (!res?.success) { showToast(`⚠️ ${res?.error || 'Kunci tidak bisa dilepas'}`); return; }
+    setPropertyTick(t => t + 1);
+    handleSaveDraft(currentFloorplanStatus === 'published', { silent: true });
+    showToast(`Booth ${group.codes.join(', ')} tidak lagi dikunci (booth terpisah)`);
   };
 
   const handleUpdateProperty = useCallback((props) => {
@@ -1432,6 +1452,8 @@ export default function AdminDashboard() {
             mergeGroup={selectedObject?.isBooth ? mergeGroups.find(g => g.members.includes(selectedObject)) || null : null}
             autoMergeEnabled={autoMerge}
             onToggleMergeDisplay={handleToggleMergeDisplay}
+            onLockBooths={handleLockBooths}
+            onUnlockBoothUnit={handleUnlockBoothUnit}
             boothCornerPct={boothCornerPct}
             currentFloorplanId={currentFloorplanId}
             propertyTick={propertyTick}

@@ -3,7 +3,7 @@ import db, { ordersEmailNullable } from '../db.js';
 import { syncPaymentStatusFromInvoices, applyBoothChangesToCanvas } from '../utils/syncPaymentStatus.js';
 import { getContractInvoices, getContract, boothContractValue, invoicePaidAmount, invoiceCodeTokens, removeBoothFromInvoice, contractValueForCode, nextInvoiceNumber } from '../utils/contractBilling.js';
 import { exhibitorIdFor } from '../utils/exhibitorIdentity.js';
-import { clusterCheckoutBooths, computeFloorplanMergeGroups } from '../utils/boothMergeGroups.js';
+import { clusterCheckoutBooths, computeFloorplanMergeGroups, lockMateCodes } from '../utils/boothMergeGroups.js';
 import { sortCodes } from '../../../shared/boothGroups.js';
 import { notifyOpsOfSalesChange } from '../utils/opsLayer.js';
 import { taxOptionsFrom, readBookingRules } from '../utils/taxSettings.js';
@@ -142,6 +142,11 @@ router.post('/checkout', (req, res) => {
       if (notFound.length) {
         throw httpError(404, `Booth ${notFound.join(', ')} tidak ditemukan di denah ini`, { unavailable: notFound });
       }
+      // A booth locked into one unit ("Kunci jadi 1 unit") is booked as a whole
+      lockMateCodes(floorplanId, [...targets.values()].map(b => b.code)).forEach(code => {
+        db.prepare('SELECT * FROM booths WHERE floorplan_id = ? AND deleted_at IS NULL AND LOWER(TRIM(code)) = LOWER(TRIM(?))')
+          .all(floorplanId, code).forEach(r => targets.set(r.id, r));
+      });
       const targetBooths = [...targets.values()];
 
       // 3. Public visitors may only book open booths (another visitor may have just booked one of the selection);
@@ -590,9 +595,16 @@ router.post('/detach-tenant', (req, res) => {
 
     const fpId = floorplanId || 'FP-2026-001';
 
-    // All live contract invoices of this booth (DP + Pelunasan / Penuh); add-on invoices are not touched
-    const contractInvoices = getContractInvoices(fpId, boothCode || '', boothId || '')
-      .filter(inv => String(inv.payment_status || '').toUpperCase() !== 'CANCELED');
+    // A booth locked into one unit ("Kunci jadi 1 unit") is released as a whole
+    const mateCodes = boothCode ? lockMateCodes(fpId, [boothCode]) : [];
+    const unitCodes = [boothCode || '', ...mateCodes];
+    const unitKeys = new Set(unitCodes.map(c => String(c).trim().toLowerCase()).filter(Boolean));
+
+    // All live contract invoices of this booth / unit (DP + Pelunasan / Penuh); add-on invoices are not touched
+    const contractInvoices = [];
+    unitCodes.forEach((code, i) => getContractInvoices(fpId, code, i === 0 ? (boothId || '') : '')
+      .filter(inv => String(inv.payment_status || '').toUpperCase() !== 'CANCELED')
+      .forEach(inv => { if (!contractInvoices.some(x => x.id === inv.id)) contractInvoices.push(inv); }));
     const paidInvoices = contractInvoices.filter(inv => ['PAID', 'PARTIAL'].includes(String(inv.payment_status).toUpperCase()));
     const linkedInvoice = paidInvoices[paidInvoices.length - 1] || contractInvoices[contractInvoices.length - 1] || null;
     const paidTotal = paidInvoices.reduce((acc, inv) => acc + (String(inv.payment_status).toUpperCase() === 'PAID' ? Number(inv.total_amount) || 0 : Number(inv.paid_amount) || 0), 0);
@@ -600,7 +612,8 @@ router.post('/detach-tenant', (req, res) => {
     const isPaidOrDp = paidInvoices.length > 0;
     // A multi-booth contract ("A-01+A-03+A-04", auto-merge) is shared with other booths: only this booth leaves it
     const isSharedInvoice = (inv) => invoiceCodeTokens(inv.booth_code).length > 1 &&
-      String(inv.booth_code || '').trim().toLowerCase() !== String(boothCode || '').trim().toLowerCase();
+      String(inv.booth_code || '').trim().toLowerCase() !== String(boothCode || '').trim().toLowerCase() &&
+      !invoiceCodeTokens(inv.booth_code).every(t => unitKeys.has(String(t).trim().toLowerCase()));
     const sharedPaid = paidInvoices.filter(isSharedInvoice);
 
     if (isPaidOrDp && !force) {
@@ -635,12 +648,14 @@ router.post('/detach-tenant', (req, res) => {
         `).run(adminName, inv.id);
       });
 
+      unitCodes.forEach((unitCode, unitIdx) => {
+      const unitBoothId = unitIdx === 0 ? (boothId || '') : '';
       // 2. Mark the booth's orders in this floorplan as canceled
       db.prepare(`
         UPDATE orders 
         SET payment_status = 'CANCELED'
         WHERE floorplan_id = ? AND ((? != '' AND booth_id = ?) OR LOWER(TRIM(booth_code)) = LOWER(TRIM(?)))
-      `).run(fpId, boothId || '', boothId || '', boothCode || '');
+      `).run(fpId, unitBoothId, unitBoothId, unitCode || '');
 
       // 3. Reset booth in booths table back to Available
       db.prepare(`
@@ -659,7 +674,8 @@ router.post('/detach-tenant', (req, res) => {
             merge_separate = 0,
             updated_at = CURRENT_TIMESTAMP
         WHERE (id = ? OR (floorplan_id = ? AND code = ?))
-      `).run(boothId || '', fpId, boothCode || '');
+      `).run(unitBoothId, fpId, unitCode || '');
+      });
 
       // 4. Update canvas_fabric_json in floorplans table
       const fpRecord = db.prepare('SELECT canvas_fabric_json FROM floorplans WHERE id = ?').get(fpId);
@@ -670,11 +686,10 @@ router.post('/detach-tenant', (req, res) => {
             fabricData.objects.forEach(obj => {
               if (obj.isBooth || obj.boothData) {
                 const bCode = (obj.boothData?.code || obj.boothData?.booth_number || '').trim().toLowerCase();
-                const targetCode = (boothCode || '').trim().toLowerCase();
                 const bId = String(obj.boothData?.id || '');
                 const targetId = String(boothId || '');
 
-                if ((targetCode && bCode === targetCode) || (targetId && bId === targetId)) {
+                if ((bCode && unitKeys.has(bCode)) || (targetId && bId === targetId)) {
                   obj.boothData.status = 'available';
                   obj.boothData.ownerName = '';
                   obj.boothData.exhibitorId = '';
@@ -739,7 +754,8 @@ router.post('/detach-tenant', (req, res) => {
 
     detachTransaction();
     notifyOpsOfSalesChange(fpId, 1, req.user?.name || '');
-    res.json({ success: true, warnings, message: `Tenant pada Booth #${boothCode} berhasil dilepas dan booth kembali ke status Available.` });
+    const unitLabel = mateCodes.length ? sortCodes(unitCodes).join('+') : boothCode;
+    res.json({ success: true, warnings, unitCodes: sortCodes(unitCodes.filter(Boolean)), message: `Tenant pada Booth #${unitLabel} berhasil dilepas dan booth kembali ke status Available.` });
   } catch (err) {
     console.error("Error detaching tenant:", err);
     res.status(500).json({ success: false, error: err.message });

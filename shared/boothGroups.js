@@ -6,6 +6,8 @@
 //               touching at a corner only is not enough; a wall / pillar / aisle lying on the shared side blocks it
 //   group       connected components (chained: A-B, B-C => A+B+C) of Reserved/Sold booths with the same exhibitorId
 //   outline     every booth edge minus the parts shared with another member => one outline for L / T / any shape
+//   lock        "Kunci jadi 1 unit" (boothData.mergeLock): booths with the same lock id are ALWAYS one group, whatever
+//               their status / tenant and even when the project shows booths separately; one booth for the counts
 
 export const MERGE_GAP_M = 0.1;       // snap-grid tolerance between two booth sides
 export const MIN_SHARED_M = 0.3;      // shortest shared side that counts as "berbagi sisi"
@@ -114,26 +116,33 @@ export function mergeCodeLabel(codes, maxLength = 22) {
   return `${sorted[0]} s/d ${sorted[sorted.length - 1]} (${sorted.length} booth)`;
 }
 
-export const MERGE_STATUS_LABELS = { sold: 'Sold', reserved: 'Reserved', partial: 'Sebagian Lunas' };
+export const MERGE_STATUS_LABELS = { sold: 'Sold', reserved: 'Reserved', partial: 'Sebagian Lunas', available: 'Available', maintenance: 'Maintenance' };
 
 /**
  * Merge groups of a floorplan.
- *   booths: [{ key, code, exhibitorId, status, poly, separate }]
- *   returns { groups: [{ id, exhibitorId, keys, codes, status, separate }], byKey: Map(key -> group) }
- * Only Reserved / Sold booths with an exhibitorId take part; Available / Maintenance booths never merge.
+ *   booths: [{ key, code, exhibitorId, status, poly, separate, lock }]
+ *   returns { groups: [{ id, exhibitorId, keys, codes, status, separate, locked }], byKey: Map(key -> group) }
+ * Reserved / Sold booths with an exhibitorId merge by adjacency; Available / Maintenance booths merge only through a lock.
  */
 export function computeMergeGroups(booths, { gridScale = 20, obstacles = [] } = {}) {
-  const eligible = booths.filter(b => b.exhibitorId && MERGEABLE_STATUSES.includes(String(b.status || '').toLowerCase()) && b.poly?.length >= 3);
+  const byAdjacency = (b) => b.exhibitorId && MERGEABLE_STATUSES.includes(String(b.status || '').toLowerCase());
+  const eligible = booths.filter(b => (byAdjacency(b) || b.lock) && b.poly?.length >= 3);
   const parent = new Map(eligible.map(b => [b.key, b.key]));
   const find = (k) => { while (parent.get(k) !== k) { parent.set(k, parent.get(parent.get(k))); k = parent.get(k); } return k; };
   const tol = MERGE_GAP_M * gridScale + 1;
   const boxes = new Map(eligible.map(b => [b.key, bboxOf(b.poly)]));
+  const lockRoot = new Map();
+  eligible.forEach(b => {
+    if (!b.lock) return;
+    if (lockRoot.has(b.lock)) parent.set(find(b.key), find(lockRoot.get(b.lock)));
+    else lockRoot.set(b.lock, b.key);
+  });
 
   for (let i = 0; i < eligible.length; i++) {
     for (let j = i + 1; j < eligible.length; j++) {
       const a = eligible[i];
       const b = eligible[j];
-      if (a.exhibitorId !== b.exhibitorId) continue;
+      if (!byAdjacency(a) || !byAdjacency(b) || a.exhibitorId !== b.exhibitorId) continue;
       const ba = boxes.get(a.key);
       const bb = boxes.get(b.key);
       if (ba.minX > bb.maxX + tol || bb.minX > ba.maxX + tol || ba.minY > bb.maxY + tol || bb.minY > ba.maxY + tol) continue;
@@ -154,13 +163,17 @@ export function computeMergeGroups(booths, { gridScale = 20, obstacles = [] } = 
     if (members.length < 2) return;
     const statuses = [...new Set(members.map(m => String(m.status).toLowerCase()))];
     const keys = members.map(m => m.key).sort(naturalCompare);
+    const locked = members.find(m => m.lock)?.lock || '';
+    const exhibitorId = members.find(m => m.exhibitorId)?.exhibitorId || '';
     const group = {
-      id: `${members[0].exhibitorId}|${keys.join(',')}`,
-      exhibitorId: members[0].exhibitorId,
+      id: `${locked ? `lock:${locked}` : exhibitorId}|${keys.join(',')}`,
+      exhibitorId,
       keys,
       codes: sortCodes(members.map(m => m.code)),
       status: statuses.length === 1 ? statuses[0] : 'partial',
-      separate: members.some(m => m.separate)
+      // a locked unit is never shown separately
+      separate: !locked && members.some(m => m.separate),
+      locked
     };
     groups.push(group);
     keys.forEach(k => byKey.set(k, group));

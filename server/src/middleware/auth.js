@@ -140,6 +140,8 @@ const ACCESS_RULES = [
   { methods: ['POST'], path: /^\/errors\/report$/, access: 'public' },
   // WhatsApp (Fonnte) assistant webhook (AGENTS.md §45): public path, the secret in the URL is checked by the handler
   { methods: ['POST'], path: /^\/whatsapp\/webhook\/[^/]+$/, access: 'public' },
+  // Read-only data window for the MCP server (AGENTS.md §51): public path, the handler checks READONLY_API_TOKEN
+  { methods: ['GET'], path: /^\/readonly\/[a-z-]+$/, access: 'public' },
   // The Claude API key is managed by the Super Admin only (write-only, never returned)
   { methods: ['GET', ...WRITE], path: /^\/maintenance\/(ai-key|ai-config|ai-models|whatsapp)(\/.*)?$/, access: [] },
   { methods: ['GET', ...WRITE], path: /^\/maintenance(\/.*)?$/, access: DEVELOPER },

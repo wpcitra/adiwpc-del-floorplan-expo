@@ -774,7 +774,9 @@ export function createContractInvoice(req, res) {
   // PPN of the whole contract (DP + Pelunasan share it). A new contract takes the chosen options; a running
   // contract keeps its own unless the admin confirmed a change (unpaid invoices are then recomputed, paid ones never).
   const chosen = taxOptionsFrom(req.body, { isStaff: true });
-  const contractCode = c.invoiceCount > 0 && invoiceCodeTokens(latest.booth_code).length > 1 ? latest.booth_code : c.booth.code;
+  // req.unitCode (internal only, "Buat Invoice" of a booth locked into one unit): the first invoice covers the whole unit
+  const contractCode = c.invoiceCount === 0 && req.unitCode ? req.unitCode
+    : c.invoiceCount > 0 && invoiceCodeTokens(latest.booth_code).length > 1 ? latest.booth_code : c.booth.code;
   const current = { method: c.taxMethod, rate: c.taxRate, display: c.taxDisplay };
   const wantsChange = c.invoiceCount > 0 && req.body.taxMethod !== undefined
     && (chosen.method !== current.method || (chosen.method !== 'none' && (chosen.rate !== current.rate || chosen.display !== current.display)));
@@ -828,7 +830,7 @@ export function createContractInvoice(req, res) {
     kind = 'dp';
     part = taxPortion(contract, amount);
     dpPercent = dpMode === 'nominal' ? Math.round((amount / contractTotal) * 10000) / 100 : raw;
-    description = dpLineDescription(dpPercent, c.booth.code, c.booth);
+    description = dpLineDescription(dpPercent, req.unitCode ? contractCode : c.booth.code, c.booth);
   } else if (invoiceKind === 'settlement') {
     if (c.settlementInvoice) {
       return res.status(409).json({

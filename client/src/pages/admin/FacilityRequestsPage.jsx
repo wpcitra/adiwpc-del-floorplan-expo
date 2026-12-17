@@ -385,8 +385,10 @@ export default function FacilityRequestsPage() {
   const pendingCount = requests.filter(r => r.status === 'PENDING').length;
   const invoicedCount = requests.filter(r => r.status === 'INVOICED').length;
   const paidCount = requests.filter(r => paymentOf(r) === 'paid').length;
-  // A rejected request (also one whose facility invoice was deleted, §46) is no revenue
-  const totalRevenue = requests.filter(r => r.status !== 'REJECTED').reduce((sum, r) => sum + (Number(r.total_amount) || 0), 0);
+  // A rejected request (also one whose facility invoice was deleted, §46) is no revenue. What counts is what is billed:
+  // the live invoice total (with its PPN), like Omset Fasilitas in Manajemen Invoice; without an invoice the request total.
+  const billedOf = (r) => (r.invoice && r.invoice.status !== 'CANCELED' ? Number(r.invoice.total) || 0 : Number(r.total_amount) || 0);
+  const totalRevenue = requests.filter(r => r.status !== 'REJECTED').reduce((sum, r) => sum + billedOf(r), 0);
 
   const filteredRequests = requests.filter(r => {
     const matchStatus = statusFilter === 'ALL'
@@ -670,8 +672,11 @@ export default function FacilityRequestsPage() {
 
                         <td className="py-3 px-4 text-right">
                           <span className="font-mono font-bold text-slate-900 text-xs">
-                            Rp {(Number(req.total_amount) || 0).toLocaleString('id-ID')}
+                            Rp {billedOf(req).toLocaleString('id-ID')}
                           </span>
+                          {liveInvoice && billedOf(req) !== (Number(req.total_amount) || 0) && (
+                            <span className="block text-[10px] text-slate-400 mt-0.5" title={`Pengajuan Rp ${(Number(req.total_amount) || 0).toLocaleString('id-ID')} + PPN`}>termasuk PPN</span>
+                          )}
                         </td>
 
                         <td className="py-3 px-4 text-center">

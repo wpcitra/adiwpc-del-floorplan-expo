@@ -44,7 +44,8 @@ import {
   UserPlus,
   Search,
   Unlink,
-  ExternalLink
+  ExternalLink,
+  Lock
 } from 'lucide-react';
 import DoorInspector from './DoorInspector';
 import ElementInspector from './ElementInspector';
@@ -92,6 +93,9 @@ export default function PropertyPanel({
   mergeGroup = null,
   autoMergeEnabled = true,
   onToggleMergeDisplay,
+  // "Kunci jadi 1 Unit" / "Lepas Kunci" (AGENTS.md §50)
+  onLockBooths,
+  onUnlockBoothUnit,
   // "Sudut Booth" of the floorplan (per-booth values override it)
   boothCornerPct = 0,
   propertyTick = 0
@@ -175,6 +179,16 @@ export default function PropertyPanel({
                 title="Gabungkan 2 booth atau lebih menjadi 1 booth besar (harus bersebelahan)"
               >
                 <Sparkles size={14} /> Merge Menjadi 1 Booth
+              </button>
+            )}
+            {boothCount >= 2 && onLockBooths && (
+              <button
+                type="button"
+                onClick={() => onLockBooths()}
+                className="w-full mt-2 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-colors"
+                title="Booth yang bersebelahan (boleh bentuk L) dikunci jadi 1 unit: dihitung 1 booth, digeser bersama"
+              >
+                <Lock size={14} /> Kunci jadi 1 Unit (boleh bentuk L)
               </button>
             )}
           </div>
@@ -729,7 +743,7 @@ export default function PropertyPanel({
       onOpenCategoryModal={onOpenCategoryModal}
       propertyTick={propertyTick}
       tenantLocked={tenantLocked}
-      mergeSection={mergeGroup ? <MergeGroupSection group={mergeGroup} autoMergeEnabled={autoMergeEnabled} onToggle={onToggleMergeDisplay} /> : null}
+      mergeSection={mergeGroup ? <MergeGroupSection group={mergeGroup} autoMergeEnabled={autoMergeEnabled} onToggle={onToggleMergeDisplay} onLock={onLockBooths ? (g) => onLockBooths(g.members) : undefined} onUnlock={onUnlockBoothUnit} /> : null}
       cornerSection={(
         <div>
           <label className="block font-semibold text-slate-700 uppercase tracking-wider text-[11px] mb-1.5">Sudut Booth</label>

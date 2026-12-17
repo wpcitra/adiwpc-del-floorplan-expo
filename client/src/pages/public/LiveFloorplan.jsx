@@ -1205,11 +1205,22 @@ export default function LiveFloorplan() {
         }
       });
 
+      // a booth locked into one unit ("Kunci jadi 1 unit") counts once
+      const lockExtra = { total: 0, available: 0, reserved: 0, sold: 0 };
+      const seenLocks = new Set();
+      canvas.getObjects().forEach(o => {
+        const lock = o.isBooth && o.boothData?.mergeLock;
+        if (!lock) return;
+        if (!seenLocks.has(lock)) { seenLocks.add(lock); return; }
+        const st = String(o.boothData.status || '').toLowerCase();
+        lockExtra.total += 1;
+        if (lockExtra[st] !== undefined) lockExtra[st] += 1;
+      });
       setStats({
-        total: totalBooths,
-        available: availCount,
-        reserved: resCount,
-        sold: soldCount,
+        total: totalBooths - lockExtra.total,
+        available: availCount - lockExtra.available,
+        reserved: resCount - lockExtra.reserved,
+        sold: soldCount - lockExtra.sold,
         free: freeCount
       });
 
@@ -1589,51 +1600,56 @@ export default function LiveFloorplan() {
             if (systemConfigRef.current?.isPublicBookingActive === false) {
               showToast('⚠️ Fitur Booking Booth Publik saat ini sedang Non-Aktif. Hubungi Panitia/Admin untuk pemesanan.');
             } else {
-              const bId = bData.id || bData.code;
-              const isAlreadySelected = selectedBoothsRef.current.some(b => (b.id || b.code) === bId);
+              // a booth locked into one unit ("Kunci jadi 1 unit") is booked as a whole: every part is (de)selected together
+              const unitObjs = bData.mergeLock
+                ? canvas.getObjects().filter(o => o.isBooth && o.boothData?.mergeLock === bData.mergeLock)
+                : [boothObj];
+              const idOf = (d) => d.id || d.code;
+              const unitIds = new Set(unitObjs.map(o => idOf(o.boothData)));
+              const unitLabel = unitObjs.length > 1 ? mergeCodeLabel(unitObjs.map(o => o.boothData.code || o.boothData.booth_number)) : (bData.code || bData.booth_number);
+              const isAlreadySelected = selectedBoothsRef.current.some(b => idOf(b) === idOf(bData));
 
               if (isAlreadySelected) {
-                // TOGGLE OFF: Deselect this booth
-                const remainingBooths = selectedBoothsRef.current.filter(b => (b.id || b.code) !== bId);
+                // TOGGLE OFF: Deselect this booth (the whole unit)
+                const remainingBooths = selectedBoothsRef.current.filter(b => !unitIds.has(idOf(b)));
                 setSelectedBooths(remainingBooths);
                 selectedBoothsRef.current = remainingBooths;
 
                 selectedBoothObjsRef.current = selectedBoothObjsRef.current.filter(
-                  o => o !== boothObj && (o.boothData?.id || o.boothData?.code) !== bId
+                  o => !unitObjs.includes(o) && !unitIds.has(idOf(o.boothData || {}))
                 );
 
                 // Restore default shadow
-                boothObj.set({
+                unitObjs.forEach(o => o.set({
                   shadow: new fabric.Shadow({
                     color: status === 'free' ? 'rgba(59,130,246,0.2)' : 'rgba(16,185,129,0.15)',
                     blur: 6,
                     offsetX: 0,
                     offsetY: 2
                   })
-                });
+                }));
                 canvas.requestRenderAll();
-                showToast(`Booth ${bData.code || bData.booth_number} dilepas dari pilihan (${remainingBooths.length} terpilih)`);
+                showToast(`Booth ${unitLabel} dilepas dari pilihan (${remainingBooths.length} terpilih)`);
               } else {
                 // TOGGLE ON: Add to multi-booth selection
-                const updatedBooths = [...selectedBoothsRef.current, bData];
+                const already = new Set(selectedBoothsRef.current.map(idOf));
+                const updatedBooths = [...selectedBoothsRef.current, ...unitObjs.map(o => o.boothData).filter(d => !already.has(idOf(d)))];
                 setSelectedBooths(updatedBooths);
                 selectedBoothsRef.current = updatedBooths;
 
-                if (!selectedBoothObjsRef.current.includes(boothObj)) {
-                  selectedBoothObjsRef.current = [...selectedBoothObjsRef.current, boothObj];
-                }
+                selectedBoothObjsRef.current = [...selectedBoothObjsRef.current, ...unitObjs.filter(o => !selectedBoothObjsRef.current.includes(o))];
 
                 // Highlight selected booth on canvas with luxury active glow
-                boothObj.set({
+                unitObjs.forEach(o => o.set({
                   shadow: new fabric.Shadow({
                     color: 'rgba(99, 102, 241, 0.9)',
                     blur: 24,
                     offsetX: 0,
                     offsetY: 0
                   })
-                });
+                }));
                 canvas.requestRenderAll();
-                showToast(`✓ Booth ${bData.code || bData.booth_number} ditambahkan (${updatedBooths.length} booth terpilih)`);
+                showToast(`✓ Booth ${unitLabel} ditambahkan (${updatedBooths.length} booth terpilih)`);
               }
             }
           } else if (groupOfBooth(canvas, boothObj)) {

@@ -8,6 +8,8 @@ import { syncPaymentStatusFromInvoices } from '../utils/syncPaymentStatus.js';
 import { buildInvoiceRow, createContractInvoice } from './invoiceRoutes.js';
 import { writeAuditLog } from '../middleware/audit.js';
 import { clientIp } from '../middleware/auth.js';
+import { lockMateCodes } from '../utils/boothMergeGroups.js';
+import { sortCodes } from '../../../shared/boothGroups.js';
 
 // Booth actions of the Sales pop up in the (read-only) Studio: summary, "Beri Diskon", "Buat Invoice".
 // "Booking Manual" is POST /orders/checkout with `deferInvoice` (AGENTS.md §27). Access: Sales, Finance, Super Admin.
@@ -28,32 +30,48 @@ const bookingNoteOf = (booth) => db.prepare(`
 
 // The invoice "Buat Invoice" issues for this booth: price - private discount, PPN as set in Setting. The same row is
 // shown as the preview and inserted, so what Sales sees is what gets issued.
+// A booth locked into one unit ("Kunci jadi 1 unit") is billed as a whole: `booth` may be an array of booths.
 function draftInvoiceRow(booth, taxBody = {}) {
+  const list = Array.isArray(booth) ? booth : [booth];
+  const first = list[0];
+  const order = sortCodes(list.map(b => b.code));
+  const booths = [...list].sort((a, b) => order.indexOf(a.code) - order.indexOf(b.code));
+  const multi = booths.length > 1;
+  const code = multi ? sortCodes(booths.map(b => b.code)).join('+') : first.code;
   const tax = taxOptionsFrom(taxBody, { isStaff: true });
-  const price = Number(booth.price) || 0;
-  const discount = Math.min(price, Number(booth.discount_amount) || 0);
+  const priceOf = (b) => Number(b.price) || 0;
+  const discountOf = (b) => Math.min(priceOf(b), Number(b.discount_amount) || 0);
+  const price = booths.reduce((acc, b) => acc + priceOf(b), 0);
+  const discount = booths.reduce((acc, b) => acc + discountOf(b), 0);
   const contract = { ...computeContractTax({ subtotal: price, discount, rate: tax.rate, method: tax.method }), display: tax.display };
   return {
-    floorplan_id: booth.floorplan_id, booth_id: booth.id, booth_code: booth.code,
-    client_name: booth.pic_name || booth.owner_name || '', company_name: booth.owner_name || '',
-    client_email: String(booth.email || '').trim() || null, client_phone: booth.phone || '',
+    floorplan_id: first.floorplan_id, booth_id: multi ? null : first.id, booth_code: code,
+    client_name: first.pic_name || first.owner_name || '', company_name: first.owner_name || '',
+    client_email: String(first.email || '').trim() || null, client_phone: first.phone || '',
     issue_date: new Date().toISOString().split('T')[0],
     due_date: new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0],
-    items: [{
-      id: 'item-1', boothCode: booth.code,
-      description: `Sewa Booth #${booth.code} (${booth.width_m || 3}×${booth.height_m || 3} m, ${booth.category || 'Standar'})${discount > 0 ? ` - diskon ${rupiah(discount)}` : ''}`,
-      qty: 1, unitPrice: price, amount: price
-    }],
-    subtotal: price, discount_type: booth.discount_type || 'nominal', discount_value: Number(booth.discount_value) || 0,
-    discount_amount: discount, discount_reason: discount > 0 ? (booth.discount_reason || '') : '',
+    items: booths.map((b, i) => ({
+      id: `item-${i + 1}`, boothCode: b.code,
+      description: `Sewa Booth #${b.code} (${b.width_m || 3}×${b.height_m || 3} m, ${b.category || 'Standar'})${discountOf(b) > 0 ? ` - diskon ${rupiah(discountOf(b))}` : ''}`,
+      qty: 1, unitPrice: priceOf(b), amount: priceOf(b)
+    })),
+    subtotal: price, discount_type: multi ? 'nominal' : (first.discount_type || 'nominal'), discount_value: multi ? discount : (Number(first.discount_value) || 0),
+    discount_amount: discount, discount_reason: discount > 0 ? (booths.map(b => b.discount_reason).filter(Boolean).join('; ')) : '',
     tax_rate: contract.ppn > 0 ? contract.rate : 0, tax_amount: contract.ppn, total_amount: contract.total,
     paid_amount: 0, remaining_amount: contract.total, payment_type: 'full', dp_percent: 0,
-    payment_status: 'UNPAID', payment_method: 'Bank Transfer', notes: bookingNoteOf(booth),
+    payment_status: 'UNPAID', payment_method: 'Bank Transfer', notes: bookingNoteOf(first),
     invoice_kind: 'full', contract_total: contract.total, contract_tax_rate: contract.rate,
     dpp_amount: contract.dpp, tax_method: contract.method, tax_display: contract.display, tax_note: tax.note,
     contract_subtotal: contract.subtotal, contract_discount: contract.discount, contract_dpp: contract.dpp,
     contract_tax_method: contract.method, contract_tax_display: contract.display
   };
+}
+
+// The booths locked into one unit with `booth` that belong to the same tenant and have no live invoice yet
+function unitMatesOf(floorplanId, booth) {
+  return lockMateCodes(floorplanId, [booth.code])
+    .map(code => findBooth(floorplanId, code))
+    .filter(b => b && lower(b.owner_name) === lower(booth.owner_name) && !getContractInvoices(floorplanId, b.code, b.id).some(isLive));
 }
 
 function limitFor(role, price) {
@@ -198,6 +216,14 @@ router.post('/invoice', (req, res) => {
 
       // The tenant chose a DP at registration: the first invoice is that Invoice DP (the Pelunasan is issued later),
       // through the same code as Finance's DP wizard
+      const unit = [booth, ...unitMatesOf(floorplanId, booth)];
+      const unitCode = unit.length > 1 ? sortCodes(unit.map(b => b.code)).join('+') : '';
+      // the open bookings of every booth of the unit get the invoice number
+      const linkOrders = (number, total) => unit.forEach(b => db.prepare(`
+        UPDATE orders SET invoice_number = ?${total !== undefined ? ', total_amount = ?' : ''}
+        WHERE floorplan_id = ? AND deleted_at IS NULL AND UPPER(COALESCE(payment_status, '')) != 'CANCELED'
+          AND TRIM(COALESCE(invoice_number, '')) = '' AND LOWER(TRIM(booth_code)) = LOWER(TRIM(?))
+      `).run(...[number, ...(total !== undefined ? [total] : []), floorplanId, b.code]));
       const plan = db.prepare(`
         SELECT payment_type, dp_percent FROM orders
         WHERE floorplan_id = ? AND deleted_at IS NULL AND UPPER(COALESCE(payment_status, '')) != 'CANCELED'
@@ -206,18 +232,14 @@ router.post('/invoice', (req, res) => {
       if (plan?.payment_type === 'dp' && Number(plan.dp_percent) > 0) {
         let out; let code = 200;
         const capture = { status(c) { code = c; return this; }, json(b) { out = b; return this; } };
-        createContractInvoice({ body: { invoiceKind: 'dp', floorplanId, boothCode: booth.code, boothId: booth.id, dpMode: 'percent', dpValue: plan.dp_percent }, user: req.user }, capture);
+        createContractInvoice({ body: { invoiceKind: 'dp', floorplanId, boothCode: booth.code, boothId: booth.id, dpMode: 'percent', dpValue: plan.dp_percent }, user: req.user, unitCode: unitCode || undefined }, capture);
         if (!out?.success) return { status: code === 200 ? 500 : code, body: out || { success: false, error: 'Gagal menerbitkan Invoice DP' } };
-        db.prepare(`
-          UPDATE orders SET invoice_number = ?
-          WHERE floorplan_id = ? AND deleted_at IS NULL AND UPPER(COALESCE(payment_status, '')) != 'CANCELED'
-            AND TRIM(COALESCE(invoice_number, '')) = '' AND LOWER(TRIM(booth_code)) = LOWER(TRIM(?))
-        `).run(out.invoice.invoice_number, floorplanId, booth.code);
+        linkOrders(out.invoice.invoice_number);
         return { status: 200, booth, id: out.invoice.id, invoiceNumber: out.invoice.invoice_number, total: out.invoice.total_amount, discount: Number(out.invoice.discount_amount) || 0 };
       }
 
       // Sales always follows the PPN setting; Finance / Super Admin may choose (applyTax / taxMethod)
-      const row = draftInvoiceRow(booth, req.user.role === 'sales' ? {} : req.body);
+      const row = draftInvoiceRow(unit, req.user.role === 'sales' ? {} : req.body);
       const id = `INV-${Date.now()}`;
       const invoiceNumber = nextInvoiceNumber('full');
       const { items, ...columns } = row;
@@ -226,12 +248,9 @@ router.post('/invoice', (req, res) => {
       db.prepare(`INSERT INTO invoices (${names.join(', ')}) VALUES (${names.map(n => `@${n}`).join(', ')})`).run(values);
       const contract = { total: row.total_amount };
       const discount = row.discount_amount;
-      // The open booking of this booth now has its invoice
-      db.prepare(`
-        UPDATE orders SET invoice_number = ?, total_amount = ?
-        WHERE floorplan_id = ? AND deleted_at IS NULL AND UPPER(COALESCE(payment_status, '')) != 'CANCELED'
-          AND TRIM(COALESCE(invoice_number, '')) = '' AND LOWER(TRIM(booth_code)) = LOWER(TRIM(?))
-      `).run(invoiceNumber, contract.total, floorplanId, booth.code);
+      // The open booking of this booth (every booth of a locked unit) now has its invoice
+      // (a unit keeps each booking's own amount: the invoice total is shared by several bookings)
+      linkOrders(invoiceNumber, unit.length > 1 ? undefined : contract.total);
       return { status: 200, booth, id, invoiceNumber, total: contract.total, discount };
     })();
 

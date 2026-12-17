@@ -4,6 +4,7 @@ import { applyBoothStatusToContract } from '../utils/boothStatus.js';
 import { getContractInvoices } from '../utils/contractBilling.js';
 import { syncPaymentStatusFromInvoices } from '../utils/syncPaymentStatus.js';
 import { getExhibitorsData } from './orderRoutes.js';
+import { lockedUnitExtras } from '../utils/boothMergeGroups.js';
 import { invoiceTaxView, paidTaxOf } from '../../../shared/invoiceTax.js';
 
 // PPN is collected for the state, not revenue: split the invoices' billed / received money into DPP and PPN
@@ -49,10 +50,12 @@ router.get('/', (req, res) => {
 
     const floorplanList = floorplans.map(fp => {
       const booths = db.prepare(`SELECT * FROM booths WHERE floorplan_id = ? AND deleted_at IS NULL`).all(fp.id);
-      const totalBooths = booths.length;
-      const availableBooths = booths.filter(b => b.status === 'available').length;
-      const reservedBooths = booths.filter(b => b.status === 'reserved').length;
-      const soldBooths = booths.filter(b => b.status === 'sold').length;
+      // a booth locked into one unit ("Kunci jadi 1 unit") counts once
+      const lockExtra = lockedUnitExtras(fp.id);
+      const totalBooths = booths.length - lockExtra.total;
+      const availableBooths = booths.filter(b => b.status === 'available').length - lockExtra.available;
+      const reservedBooths = booths.filter(b => b.status === 'reserved').length - lockExtra.reserved;
+      const soldBooths = booths.filter(b => b.status === 'sold').length - lockExtra.sold;
       const freeBooths = booths.filter(b => b.category === 'Free' || b.price === 0).length;
       const totalRevenue = booths.filter(b => b.status === 'sold' && b.category !== 'Free' && b.price > 0)
         .reduce((acc, b) => acc + (b.price || 0), 0);
@@ -121,22 +124,28 @@ router.get('/', (req, res) => {
       : `WHERE deleted_at IS NULL`;
     const boothParams = hasFilter ? targetFloorplanIds : [];
 
-    const totalBooths = db.prepare(`SELECT COUNT(*) as count FROM booths ${boothFilterClause}`).get(...boothParams).count;
+    // a booth locked into one unit ("Kunci jadi 1 unit") counts once
+    const lockExtra = (hasFilter ? targetFloorplanIds : floorplans.map(fp => fp.id)).reduce((acc, id) => {
+      const e = lockedUnitExtras(id);
+      Object.keys(acc).forEach(k => { acc[k] += e[k] || 0; });
+      return acc;
+    }, { total: 0, available: 0, reserved: 0, sold: 0 });
+    const totalBooths = db.prepare(`SELECT COUNT(*) as count FROM booths ${boothFilterClause}`).get(...boothParams).count - lockExtra.total;
     
     const available = db.prepare(`
       SELECT COUNT(*) as count FROM booths 
       ${hasFilter ? `WHERE floorplan_id IN (${inPlaceholders}) AND status = 'available' AND deleted_at IS NULL` : "WHERE status = 'available' AND deleted_at IS NULL"}
-    `).get(...boothParams).count;
+    `).get(...boothParams).count - lockExtra.available;
 
     const reserved = db.prepare(`
       SELECT COUNT(*) as count FROM booths 
       ${hasFilter ? `WHERE floorplan_id IN (${inPlaceholders}) AND status = 'reserved' AND deleted_at IS NULL` : "WHERE status = 'reserved' AND deleted_at IS NULL"}
-    `).get(...boothParams).count;
+    `).get(...boothParams).count - lockExtra.reserved;
 
     const sold = db.prepare(`
       SELECT COUNT(*) as count FROM booths 
       ${hasFilter ? `WHERE floorplan_id IN (${inPlaceholders}) AND status = 'sold' AND deleted_at IS NULL` : "WHERE status = 'sold' AND deleted_at IS NULL"}
-    `).get(...boothParams).count;
+    `).get(...boothParams).count - lockExtra.sold;
     
     // Free / Additional booths (category is 'Free' or price is 0)
     const freeCount = db.prepare(`
